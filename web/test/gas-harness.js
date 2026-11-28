@@ -19,9 +19,11 @@ const props = {};
 const ctx = {
   console, JSON, Math, Date, String, Number, Object, Array, RegExp, Error, parseFloat, isNaN,
   SpreadsheetApp: { getActive: () => ss },
-  PropertiesService: { getScriptProperties: () => ({ getProperty: k => props[k] ?? null, setProperty: (k, v) => props[k] = String(v) }) },
+  PropertiesService: { getScriptProperties: () => ({ getProperty: k => props[k] ?? null, setProperty: (k, v) => props[k] = String(v), deleteProperty: k => { delete props[k]; } }) },
   LockService: { getScriptLock: () => ({ waitLock() {}, releaseLock() {} }) },
-  Utilities: { getUuid: () => crypto.randomUUID(), base64Decode: s => Buffer.from(s, 'base64'), newBlob: () => ({}) },
+  Utilities: { getUuid: () => crypto.randomUUID(), DigestAlgorithm: { SHA_256: 'sha256' }, Charset: { UTF_8: 'utf8' },
+    computeDigest: (alg, s) => [...crypto.createHash(alg).update(s, 'utf8').digest()].map(b => b > 127 ? b - 256 : b),
+    base64Encode: b => Buffer.from(b.map(x => x & 255)).toString('base64'), base64Decode: s => Buffer.from(s, 'base64'), newBlob: () => ({}) },
   Logger: { log: () => {} },
   ScriptApp: { getService: () => ({ getUrl: () => 'https://script.google.com/macros/s/TEST/exec' }) },
   ContentService: { MimeType: { JSON: 'json' }, createTextOutput: t => ({ setMimeType() { return this; }, text: t }) },
