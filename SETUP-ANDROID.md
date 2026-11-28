@@ -75,6 +75,11 @@ Press **Back** on the main screen for *Reload / Change web app link*.
   category, merchant, bank or weekday; monthly summary
 - **Budgets**: daily, weekly, monthly, yearly or custom; this vs previous period; budget vs actual chart; alerts at your
   warning level and at 100%
-- **Settings**: main currency (BHD), custom categories, CSV export, and your Shortcut details
+- **Settings**: main currency (BHD), **PIN lock**, custom categories, CSV export, and your Shortcut details
+
+**PIN lock** (Settings ▸ PIN lock ▸ Set a PIN, 4–8 digits): the web app then asks for the PIN when it opens and
+after 5 minutes in the background, on every device. The server checks it, and only a salted hash is stored. Five
+wrong tries lock PIN entry for 5 minutes. Your iPhone Shortcuts and the Android app's notifications keep working
+without it. Forgot it? In Apps Script choose **`resetPin`** ▸ **▶ Run**, then set a new one in Settings.
 
 The data is an ordinary Google Sheet, so you can also open it directly, filter it or build pivot tables.

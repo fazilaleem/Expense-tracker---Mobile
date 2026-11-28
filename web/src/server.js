@@ -45,6 +45,40 @@ function checkKey_(k) {
   if (!k || k !== key_()) throw new Error('Invalid or missing key. Run setup() and use the URL with ?k=…');
 }
 
+// ---------- PIN lock for the web app ----------
+// The PIN guards everything the web page reads or changes. Shortcut / Wallet posts and the Android
+// notification check (action=since) keep working with the key alone. Only a salted hash is stored.
+
+var PIN_MAX_TRIES = 5, PIN_LOCK_MS = 5 * 60 * 1000;
+
+function pinHash_(pin, salt) {
+  return Utilities.base64Encode(Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, salt + ':' + pin, Utilities.Charset.UTF_8));
+}
+function pinEnabled_() { return !!PropertiesService.getScriptProperties().getProperty('PIN_HASH'); }
+function checkPin_(pin) {
+  var props = PropertiesService.getScriptProperties();
+  var hash = props.getProperty('PIN_HASH');
+  if (!hash) return;
+  var until = Number(props.getProperty('PIN_LOCK_UNTIL') || 0);
+  if (until > Date.now()) throw new Error('PIN_LOCKED: Too many wrong PINs. Try again in ' + Math.ceil((until - Date.now()) / 60000) + ' min.');
+  if (pin === undefined || pin === null || pin === '') throw new Error('PIN_REQUIRED: Enter your PIN.');
+  if (pinHash_(String(pin), props.getProperty('PIN_SALT')) === hash) {
+    if (props.getProperty('PIN_FAILS')) props.setProperty('PIN_FAILS', '0');
+    return;
+  }
+  var fails = Number(props.getProperty('PIN_FAILS') || 0) + 1;
+  if (fails >= PIN_MAX_TRIES) { props.setProperty('PIN_LOCK_UNTIL', String(Date.now() + PIN_LOCK_MS)); fails = 0; }
+  props.setProperty('PIN_FAILS', String(fails));
+  throw new Error('PIN_WRONG: Wrong PIN.' + (fails ? ' ' + (PIN_MAX_TRIES - fails) + ' tries left.' : ' Locked for 5 min.'));
+}
+
+/** Forgot the PIN? Run this from the Apps Script editor (▶ Run ▸ resetPin) to remove it. */
+function resetPin() {
+  var props = PropertiesService.getScriptProperties();
+  ['PIN_HASH', 'PIN_SALT', 'PIN_FAILS', 'PIN_LOCK_UNTIL'].forEach(function (p) { props.deleteProperty(p); });
+  Logger.log('PIN removed. Open the web app and set a new one in Settings ▸ PIN lock.');
+}
+
 // ---------- HTTP ----------
 
 function doGet(e) {
@@ -55,7 +89,10 @@ function doGet(e) {
     return HtmlService.createHtmlOutput('<h2 style="font-family:sans-serif">Pocket Pulse</h2><p style="font-family:sans-serif">' +
       'This link needs your secret key. Use the full link from setup (…/exec?k=…).</p>').setTitle('Pocket Pulse');
   }
-  if (p.action === 'data') return json_(api_getData(p.k));
+  if (p.action === 'data') {
+    try { checkPin_(p.pin); } catch (err) { return json_({ ok: false, error: String(err.message) }); }
+    return json_(api_getData(p.k));
+  }
   if (p.action === 'since') return json_(api_since(p.k, Number(p.t || 0)));
   if (p.action === 'ping') return json_({ ok: true, currency: currency_() });
   var safeKey = String(p.k).replace(/[^A-Za-z0-9]/g, '');
@@ -80,6 +117,7 @@ function doPost(e) {
     // Web app / Android calls: {k, fn, args}
     if (body.fn) {
       if (API_FUNCTIONS.indexOf(body.fn) < 0) throw new Error('Unknown function ' + body.fn);
+      if (body.fn !== 'api_pinStatus') checkPin_(body.pin);
       var args = [body.k].concat(body.args || []);
       var fn = (typeof globalThis !== "undefined" ? globalThis : this)[body.fn];
       return json_({ ok: true, result: fn.apply(null, args) });
@@ -98,7 +136,8 @@ function doPost(e) {
 
 /** Functions the web app may call through doPost. */
 var API_FUNCTIONS = ['api_getData', 'api_since', 'api_save', 'api_delete', 'api_parse', 'api_logSms', 'api_saveBudget',
-  'api_deleteBudget', 'api_addCategory', 'api_deleteCategory', 'api_setCurrency', 'api_uploadPhoto'];
+  'api_deleteBudget', 'api_addCategory', 'api_deleteCategory', 'api_setCurrency', 'api_uploadPhoto',
+  'api_pinStatus', 'api_unlock', 'api_setPin'];
 
 function json_(obj) {
   return ContentService.createTextOutput(JSON.stringify(obj)).setMimeType(ContentService.MimeType.JSON);
@@ -395,6 +434,26 @@ function api_setCurrency(k, cur) {
   checkKey_(k);
   PropertiesService.getScriptProperties().setProperty('CURRENCY', String(cur || 'BHD').toUpperCase());
   return true;
+}
+
+/** Whether the web app asks for a PIN (the only call allowed without one). */
+function api_pinStatus(k) { checkKey_(k); return { enabled: pinEnabled_() }; }
+
+/** Reaching here means doPost already accepted the PIN. */
+function api_unlock(k) { checkKey_(k); return true; }
+
+/** Set, change ('' removes) the PIN. doPost has already checked the current PIN, if one is set. */
+function api_setPin(k, newPin) {
+  checkKey_(k);
+  var props = PropertiesService.getScriptProperties();
+  newPin = String(newPin || '');
+  if (!newPin) { ['PIN_HASH', 'PIN_SALT', 'PIN_FAILS', 'PIN_LOCK_UNTIL'].forEach(function (p) { props.deleteProperty(p); }); return { enabled: false }; }
+  if (!/^\d{4,8}$/.test(newPin)) throw new Error('The PIN must be 4 to 8 digits.');
+  var salt = Utilities.getUuid().replace(/-/g, '');
+  props.setProperty('PIN_SALT', salt);
+  props.setProperty('PIN_HASH', pinHash_(newPin, salt));
+  props.setProperty('PIN_FAILS', '0');
+  return { enabled: true };
 }
 
 /** Store a photo attachment in Drive (folder "Pocket Pulse attachments"); returns its link. */

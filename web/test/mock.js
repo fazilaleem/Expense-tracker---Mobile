@@ -24,7 +24,8 @@
     api_parse: (k, text) => { const p = PP.parse(text, 'BHD'); if (!p) return null; p.category = PP.categorize(p.merchant, text, p.isIncome); p.bank = PP.detectBank(text); return p; },
     api_save: (k, e) => { if (e.id) Object.assign(data.transactions.find(t => t.id === e.id), e); else data.transactions.push(Object.assign({ id: 'n' + Date.now() }, e)); return e; },
     api_logSms: () => ({ status: 'logged', summary: 'Recorded' }), api_delete: () => true, api_saveBudget: b => b,
-    api_deleteBudget: () => true, api_addCategory: () => true, api_deleteCategory: () => true, api_setCurrency: () => true
+    api_deleteBudget: () => true, api_addCategory: () => true, api_deleteCategory: () => true, api_setCurrency: () => true,
+    api_pinStatus: () => ({ enabled: false }), api_unlock: () => true, api_setPin: (k, p) => ({ enabled: !!p })
   };
   function runner(ok, fail) {
     return new Proxy({}, { get: (_, name) => {

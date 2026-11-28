@@ -109,6 +109,12 @@ svg text{fill:var(--muted);font-size:11px}
 .raw{font:12.5px ui-monospace,Menlo,monospace;background:var(--elev);border-radius:12px;padding:10px;white-space:pre-wrap;color:var(--muted)}
 .code{font:13px ui-monospace,Menlo,monospace;background:var(--elev);border-radius:10px;padding:9px;word-break:break-all;user-select:all}
 .loading{display:grid;place-items:center;height:60vh;color:var(--muted)}
+.lock{position:fixed;inset:0;z-index:80;background:var(--bg);display:none;place-items:center;padding:24px}
+.lock.on{display:grid}
+.lock .box{width:100%;max-width:340px;text-align:center}
+.lock .logo{width:64px;height:64px;border-radius:18px;background:var(--hero);display:grid;place-items:center;color:#fff;font-size:32px;margin:0 auto 14px;box-shadow:var(--shadow)}
+.lock input{text-align:center;font-size:28px;letter-spacing:10px;margin:18px 0 12px}
+.lock .msg{min-height:20px;color:var(--danger);font-size:14px;margin-bottom:10px}
 </style>
 </head>
 <body>
@@ -123,6 +129,7 @@ svg text{fill:var(--muted);font-size:11px}
 </div>
 <div class="modal" id="modal"><div class="sheet" id="sheet"></div></div>
 <div class="toast" id="toast"></div>
+<div class="lock" id="lock"></div>
 
 <script>
 const KEY = '__PP_KEY__';
@@ -134,28 +141,116 @@ const S = { tab: 'overview', data: null, month: firstOfMonth(new Date()),
 const TABS = [['overview','📊','Overview'],['transactions','🧾','Transactions'],['insights','📈','Insights'],['budgets','🎯','Budgets'],['settings','⚙️','Settings']];
 
 // ---------- server ----------
-async function call(fn, ...args) {
-  if (!/^https:/.test(API_URL)) {   // local preview / fallback
+let PIN = null, PIN_ON = false;   // PIN is kept in memory only, for the calls of this page
+function call(fn, ...args) { return callAs(PIN, fn, ...args); }
+async function callAs(pin, fn, ...args) {
+  if (!/^https?:/.test(API_URL)) {   // local preview / fallback
     return new Promise((res, rej) => google.script.run.withSuccessHandler(res).withFailureHandler(e => rej(e))[fn](KEY, ...args));
   }
   const ctl = new AbortController();
   const timer = setTimeout(() => ctl.abort(), 30000);
+  let j;
   try {
     // text/plain keeps this a "simple" request (no CORS preflight); Apps Script replies via a redirect.
-    const r = await fetch(API_URL, { method: 'POST', body: JSON.stringify({ k: KEY, fn, args }), redirect: 'follow', signal: ctl.signal });
-    const j = await r.json();
-    if (!j.ok) throw new Error(j.error || 'Server error');
-    return j.result;
+    const r = await fetch(API_URL, { method: 'POST', body: JSON.stringify({ k: KEY, fn, args, pin }), redirect: 'follow', signal: ctl.signal });
+    j = await r.json();
   } catch (e) {
     throw new Error(e.name === 'AbortError' ? 'The server took too long to answer. Check your connection and try again.' : (e.message || String(e)));
   } finally {
     clearTimeout(timer);
   }
+  if (!j.ok) {
+    const m = String(j.error || 'Server error'), pinErr = /^PIN_[A-Z]+: /.exec(m);
+    const err = new Error(pinErr ? m.slice(pinErr[0].length) : m);
+    if (pinErr) err.pin = pinErr[0].slice(4, -2).toLowerCase();   // required | wrong | locked
+    throw err;
+  }
+  return j.result;
 }
 window.addEventListener('error', e => { const v = document.getElementById('view'); if (v && !S.data) v.innerHTML = `<div class="card empty"><div class="e">⚠️</div>${esc(e.message)}</div>`; });
+function loadError(e) {
+  document.getElementById('view').innerHTML = `<div class="card empty"><div class="e">⚠️</div><b>Couldn't load your data</b><p class="small">${esc(e.message || e)}</p><button class="btn p" onclick="start()">Try again</button></div>`;
+}
 async function load(silent) {
+  if (isLocked()) return;
   try { S.data = await call('api_getData'); render(); }
-  catch (e) { if (!silent) document.getElementById('view').innerHTML = `<div class="card empty"><div class="e">⚠️</div><b>Couldn't load your data</b><p class="small">${esc(e.message || e)}</p><button class="btn p" onclick="load()">Try again</button></div>`; }
+  catch (e) { if (e.pin) { PIN_ON = true; return showLock(e.message); } if (!silent) loadError(e); }
+}
+
+// ---------- PIN lock ----------
+const LOCK_AFTER_MS = 5 * 60 * 1000;   // ask again after 5 minutes in the background
+let hiddenAt = 0;
+function isLocked() { return document.getElementById('lock').classList.contains('on'); }
+async function start() {
+  try { PIN_ON = !!(await call('api_pinStatus')).enabled; }
+  catch (e) { return loadError(e); }
+  if (PIN_ON && PIN === null) showLock(); else load();
+}
+function showLock(msg) {
+  PIN = null; S.data = null; closeModal();
+  document.getElementById('view').innerHTML = '<div class="loading">Locked</div>';
+  document.getElementById('tabs').innerHTML = '';
+  const el = document.getElementById('lock');
+  el.innerHTML = `<form class="box" onsubmit="unlock(event)"><div class="logo">👛</div><h2 style="margin:0">Pocket Pulse</h2>
+    <div class="muted small">Enter your PIN</div>
+    <input class="f" id="pinIn" type="password" inputmode="numeric" autocomplete="off" maxlength="8" pattern="[0-9]*" aria-label="PIN">
+    <div class="msg" id="pinMsg">${esc(msg || '')}</div>
+    <button class="btn p" style="width:100%" id="pinBtn">Unlock</button>
+    <div class="tiny muted" style="margin-top:16px">Forgot it? In Apps Script run <b>resetPin</b>, then set a new one in Settings.</div></form>`;
+  el.classList.add('on');
+  setTimeout(() => document.getElementById('pinIn').focus(), 50);
+}
+async function unlock(ev) {
+  ev.preventDefault();
+  const inp = document.getElementById('pinIn'), btn = document.getElementById('pinBtn'), pin = inp.value.trim();
+  if (!pin) return;
+  btn.disabled = true; btn.textContent = 'Checking…';
+  try {
+    await callAs(pin, 'api_unlock');
+    PIN = pin;
+    document.getElementById('lock').classList.remove('on');
+    document.getElementById('view').innerHTML = '<div class="loading">Loading your expenses…</div>';
+    load();
+  } catch (e) {
+    document.getElementById('pinMsg').textContent = e.message || String(e);
+    inp.value = ''; inp.focus();
+    btn.disabled = false; btn.textContent = 'Unlock';
+  }
+}
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) { hiddenAt = Date.now(); return; }
+  if (PIN_ON && PIN !== null && hiddenAt && Date.now() - hiddenAt > LOCK_AFTER_MS) showLock();
+});
+function lockNow() { if (PIN_ON) showLock(); }
+
+function pinForm(mode) {   // mode: set | change | off
+  const cur = mode !== 'set', neu = mode !== 'off';
+  openModal(`<h2>${mode === 'set' ? 'Set a PIN' : mode === 'change' ? 'Change PIN' : 'Turn off PIN'} <button class="close" onclick="closeModal()">✕</button></h2>
+    <form onsubmit="savePin(event,'${mode}')">
+    ${cur ? '<label class="l">Current PIN</label><input class="f" id="pinCur" type="password" inputmode="numeric" autocomplete="off" maxlength="8">' : ''}
+    ${neu ? `<label class="l">New PIN (4–8 digits)</label><input class="f" id="pinNew" type="password" inputmode="numeric" autocomplete="off" maxlength="8">
+      <label class="l">Repeat new PIN</label><input class="f" id="pinNew2" type="password" inputmode="numeric" autocomplete="off" maxlength="8">` : ''}
+    <div class="small muted" style="margin-top:10px">${neu ? 'The web app asks for it when opened and after 5 minutes away. Your iPhone Shortcuts and the Android app keep recording without it.' : 'Anyone with your link will see your data without a PIN.'}</div>
+    <div class="btns"><button type="button" class="btn" onclick="closeModal()">Cancel</button><button class="btn ${mode === 'off' ? 'd' : 'p'}">${mode === 'off' ? 'Turn off' : 'Save PIN'}</button></div></form>`);
+  setTimeout(() => (document.getElementById(cur ? 'pinCur' : 'pinNew')).focus(), 50);
+}
+async function savePin(ev, mode) {
+  ev.preventDefault();
+  const v = id => (document.getElementById(id) || {}).value || '';
+  const cur = v('pinCur').trim(), n1 = v('pinNew').trim(), n2 = v('pinNew2').trim();
+  if (mode !== 'off') {
+    if (!/^\d{4,8}$/.test(n1)) return toast('The PIN must be 4 to 8 digits');
+    if (n1 !== n2) return toast('The two PINs don’t match');
+  }
+  try {
+    const r = await callAs(mode === 'set' ? null : cur, 'api_setPin', mode === 'off' ? '' : n1);
+    PIN_ON = !!r.enabled; PIN = PIN_ON ? n1 : null;
+    closeModal(); render();
+    toast(mode === 'off' ? 'PIN turned off' : 'PIN saved');
+  } catch (e) {
+    if (e.pin === 'locked') return showLock(e.message);
+    toast(e.message || 'Could not save the PIN');
+  }
 }
 
 // ---------- helpers ----------
@@ -523,6 +618,10 @@ function viewSettings() {
   return `<div class="cols"><div>
   <div class="card"><h3>Preferences</h3><label class="l">Main currency</label>
     <select class="f" onchange="setCurrency(this.value)">${curs.map(c => `<option ${S.data.currency === c ? 'selected' : ''}>${c}</option>`).join('')}</select></div>
+  <div class="card"><h3>PIN lock <small>${PIN_ON ? 'On' : 'Off'}</small></h3>
+    <div class="small muted" style="margin-bottom:10px">${PIN_ON ? 'The web app asks for your PIN when opened and after 5 minutes away.' : 'Ask for a PIN before showing your data, on any device you open this link on.'}</div>
+    ${PIN_ON ? '<button class="btn" onclick="pinForm(\'change\')">Change PIN</button> <button class="btn" onclick="lockNow()">🔒 Lock now</button> <button class="btn d" onclick="pinForm(\'off\')">Turn off</button>'
+      : '<button class="btn p" onclick="pinForm(\'set\')">🔒 Set a PIN</button>'}</div>
   <div class="card"><h3>Categories <button class="btn p" style="padding:7px 12px" onclick="newCategory()">+ Add</button></h3>
     ${(S.data.categories || []).length ? S.data.categories.map(c => `<div class="row" style="cursor:default">${icoHTML({ icon: c.icon, color: c.color }, 36)}<div class="main"><div class="t">${esc(c.name)}</div></div>
       <button class="btn d" onclick="delCategory('${esc(c.name)}')">Delete</button></div>`).join('') : '<div class="small muted">Built-in categories are always available. Add your own here.</div>'}</div>
@@ -683,8 +782,8 @@ async function saveCategory() {
 async function delCategory(name) { if (!confirm('Delete “' + name + '”? Existing entries keep the name.')) return; await call('api_deleteCategory', name); load(true); }
 
 // ---------- start ----------
-load();
-setInterval(() => { if (!document.getElementById('modal').classList.contains('on')) load(true); }, 60000);   // refresh every minute
+start();
+setInterval(() => { if (!document.getElementById('modal').classList.contains('on') && !isLocked()) load(true); }, 60000);   // refresh every minute
 </script>
 </body>
 </html>
