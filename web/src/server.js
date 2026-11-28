@@ -1,0 +1,392 @@
+/* Pocket Pulse – Google Apps Script backend.
+ * Stores everything in the Google Sheet this script is attached to.
+ *
+ *   doPost  ← iPhone Shortcuts (bank SMS / Apple Pay) and the Android app
+ *   doGet   → the Pocket Pulse web app (HTML) or JSON for the Android app
+ *
+ * Every request must carry the secret key created by setup(). */
+
+var SHEETS = {
+  tx: { name: 'Transactions', cols: ['id', 'date', 'amount', 'currency', 'type', 'category', 'merchant', 'bank', 'account',
+    'source', 'note', 'raw', 'review', 'created', 'photo'] },
+  budgets: { name: 'Budgets', cols: ['id', 'category', 'period', 'limit', 'currency', 'start', 'end', 'warnAt', 'created'] },
+  categories: { name: 'Categories', cols: ['name', 'icon', 'color'] },
+  rules: { name: 'Rules', cols: ['merchant', 'category'] },
+  alerts: { name: 'Alerts', cols: ['id', 'time', 'title', 'body', 'kind', 'ref'] }
+};
+
+// ---------- Setup ----------
+
+/** Run once from the Apps Script editor (▶ Run ▸ setup). */
+function setup() {
+  var ss = SpreadsheetApp.getActive();
+  Object.keys(SHEETS).forEach(function (k) {
+    var def = SHEETS[k];
+    var sh = ss.getSheetByName(def.name) || ss.insertSheet(def.name);
+    if (sh.getLastRow() === 0) {
+      sh.appendRow(def.cols);
+      sh.setFrozenRows(1);
+      sh.getRange(1, 1, 1, def.cols.length).setFontWeight('bold').setBackground('#D1FAE5');
+    }
+  });
+  var props = PropertiesService.getScriptProperties();
+  if (!props.getProperty('KEY')) props.setProperty('KEY', Utilities.getUuid().replace(/-/g, ''));
+  if (!props.getProperty('CURRENCY')) props.setProperty('CURRENCY', 'BHD');
+  var def = ss.getSheetByName('Sheet1');
+  if (def && ss.getSheets().length > 1 && def.getLastRow() === 0) ss.deleteSheet(def);
+  Logger.log('Secret key: ' + props.getProperty('KEY'));
+  Logger.log('Now: Deploy ▸ New deployment ▸ Web app ▸ Execute as: Me ▸ Who has access: Anyone ▸ Deploy.');
+  Logger.log('Then open:  <web app URL>?k=' + props.getProperty('KEY'));
+}
+
+function key_() { return PropertiesService.getScriptProperties().getProperty('KEY'); }
+function currency_() { return PropertiesService.getScriptProperties().getProperty('CURRENCY') || 'BHD'; }
+function checkKey_(k) {
+  if (!k || k !== key_()) throw new Error('Invalid or missing key. Run setup() and use the URL with ?k=…');
+}
+
+// ---------- HTTP ----------
+
+function doGet(e) {
+  var p = (e && e.parameter) || {};
+  try {
+    checkKey_(p.k);
+  } catch (err) {
+    return HtmlService.createHtmlOutput('<h2 style="font-family:sans-serif">Pocket Pulse</h2><p style="font-family:sans-serif">' +
+      'This link needs your secret key. Use the full link from setup (…/exec?k=…).</p>').setTitle('Pocket Pulse');
+  }
+  if (p.action === 'data') return json_(api_getData(p.k));
+  if (p.action === 'since') return json_(api_since(p.k, Number(p.t || 0)));
+  if (p.action === 'ping') return json_({ ok: true, currency: currency_() });
+  return HtmlService.createHtmlOutput(PAGE_HTML.replace('__PP_KEY__', function () { return String(p.k).replace(/[^A-Za-z0-9]/g, ''); }))
+    .setTitle('Pocket Pulse')
+    .addMetaTag('viewport', 'width=device-width, initial-scale=1, viewport-fit=cover')
+    .setXFrameOptionsMode(HtmlService.XFrameOptionsMode.ALLOWALL);
+}
+
+function doPost(e) {
+  var body = {};
+  try {
+    if (e && e.postData && e.postData.contents) {
+      try { body = JSON.parse(e.postData.contents); } catch (x) { body = {}; }
+    }
+    var p = (e && e.parameter) || {};
+    Object.keys(p).forEach(function (k) { if (body[k] === undefined) body[k] = p[k]; });
+    checkKey_(body.k);
+    var kind = String(body.kind || (body.amount && !body.text ? 'wallet' : 'sms')).toLowerCase();
+    var result;
+    if (kind === 'wallet') result = logWallet_(body);
+    else if (kind === 'manual') result = { status: 'logged', entry: api_save(body.k, body.entry || body) };
+    else result = logSms_(body);
+    return json_(result);
+  } catch (err) {
+    return json_({ status: 'error', summary: String(err && err.message || err) });
+  }
+}
+
+function json_(obj) {
+  return ContentService.createTextOutput(JSON.stringify(obj)).setMimeType(ContentService.MimeType.JSON);
+}
+
+// ---------- Sheet helpers ----------
+
+function sheet_(k) {
+  var ss = SpreadsheetApp.getActive();
+  var sh = ss.getSheetByName(SHEETS[k].name);
+  if (!sh) { setup(); sh = ss.getSheetByName(SHEETS[k].name); }
+  return sh;
+}
+
+function readAll_(k) {
+  var sh = sheet_(k);
+  var cols = SHEETS[k].cols;
+  var n = sh.getLastRow() - 1;
+  if (n <= 0) return [];
+  return sh.getRange(2, 1, n, cols.length).getValues().map(function (r, i) {
+    var o = { _row: i + 2 };
+    cols.forEach(function (c, j) { o[c] = r[j] instanceof Date ? r[j].toISOString() : r[j]; });
+    return o;
+  });
+}
+
+function rowOf_(k, obj) { return SHEETS[k].cols.map(function (c) { return obj[c] === undefined || obj[c] === null ? '' : obj[c]; }); }
+
+function findRow_(k, id) {
+  var rows = readAll_(k);
+  for (var i = 0; i < rows.length; i++) if (String(rows[i].id) === String(id)) return rows[i];
+  return null;
+}
+
+function learnedRules_() {
+  var map = {};
+  readAll_('rules').forEach(function (r) { if (r.merchant) map[String(r.merchant).toLowerCase()] = r.category; });
+  return map;
+}
+
+function learn_(merchant, category) {
+  var m = String(merchant || '').toLowerCase().trim();
+  if (!m || m === 'unknown' || !category || category === 'Other' || category === 'Income') return;
+  var sh = sheet_('rules');
+  var rows = readAll_('rules');
+  for (var i = 0; i < rows.length; i++) {
+    if (String(rows[i].merchant).toLowerCase() === m) { sh.getRange(rows[i]._row, 2).setValue(category); return; }
+  }
+  sh.appendRow([m, category]);
+}
+
+// ---------- Recording ----------
+
+function logSms_(b) {
+  var text = String(b.text || b.message || '').trim();
+  if (!text) return { status: 'ignored', summary: 'No message text (normal when the Shortcut is run by hand).' };
+  var cur = currency_();
+  var parsed = PP.parse(text, cur);
+  if (!parsed) return { status: 'ignored', summary: 'Not a transaction (no amount, OTP, promo or reminder).' };
+  var recordAs = String(b.recordAs || 'auto').toLowerCase();
+  if (recordAs === 'expense') parsed.isIncome = false;
+  if (recordAs === 'income') parsed.isIncome = true;
+  var category = PP.categorize(parsed.merchant, text, parsed.isIncome, learnedRules_());
+  var bank = (b.bank && String(b.bank).trim()) || PP.detectBank(text, b.sender) || '';
+  return record_({
+    amount: parsed.amount, currency: parsed.currency, type: parsed.isIncome ? 'income' : 'expense',
+    category: category, merchant: parsed.merchant || 'Unknown', bank: bank, account: parsed.account || '',
+    source: 'sms', raw: text, review: parsed.confidence < 0.6 ? 1 : 0
+  });
+}
+
+function logWallet_(b) {
+  var cur = currency_();
+  var money = PP.parseAmountString(String(b.amount || ''), cur);
+  if (!money || !(money.value > 0)) return { status: 'ignored', summary: 'No amount from the Wallet trigger.' };
+  var merchant = String(b.merchant || '').trim();
+  var card = String(b.card || '').trim();
+  return record_({
+    amount: money.value, currency: money.currency, type: 'expense',
+    category: PP.categorize(merchant, null, false, learnedRules_()), merchant: merchant || 'Unknown',
+    bank: (b.bank && String(b.bank).trim()) || PP.walletBank(card) || '',
+    account: (card.match(/(\d{4})(?!.*\d)/) || [])[1] || '', source: 'wallet',
+    raw: 'Wallet: ' + b.amount + ' at ' + (merchant || '?') + (card ? ' – ' + card : ''), review: merchant ? 0 : 1
+  });
+}
+
+/** Insert with duplicate merging (Wallet + SMS for the same purchase, or one SMS caught by two automations). */
+function record_(entry) {
+  var lock = LockService.getScriptLock();
+  lock.waitLock(20000);
+  try {
+    var now = new Date();
+    var rows = readAll_('tx');
+    var dup = null;
+    for (var i = rows.length - 1; i >= 0 && i >= rows.length - 50; i--) {
+      var r = rows[i];
+      var dt = Math.abs(now - new Date(r.date));
+      if (dt <= 15 * 60 * 1000 && Math.abs(Number(r.amount) - entry.amount) < 0.0005 && r.currency === entry.currency &&
+          r.type === entry.type && (r.source !== entry.source || r.raw === entry.raw)) { dup = r; break; }
+    }
+    if (dup) {
+      var sh = sheet_('tx');
+      if ((!dup.bank) && entry.bank) sh.getRange(dup._row, SHEETS.tx.cols.indexOf('bank') + 1).setValue(entry.bank);
+      if ((dup.merchant === 'Unknown' || !dup.merchant) && entry.merchant !== 'Unknown')
+        sh.getRange(dup._row, SHEETS.tx.cols.indexOf('merchant') + 1).setValue(entry.merchant);
+      return { status: 'merged', summary: fmt_(entry.amount, entry.currency) + ' was already recorded – merged.', entry: dup };
+    }
+    entry.id = Utilities.getUuid();
+    entry.date = entry.date || now.toISOString();
+    entry.created = now.toISOString();
+    sheet_('tx').appendRow(rowOf_('tx', entry));
+    pushAlert_('tx', (entry.type === 'income' ? '+' : '−') + fmt_(entry.amount, entry.currency) + ' · ' + entry.category,
+      [entry.merchant !== 'Unknown' ? entry.merchant : '', entry.bank].filter(String).join(' · ') || entry.source, entry.id);
+    checkBudgets_(entry);
+    return {
+      status: 'logged', entry: entry,
+      summary: 'Recorded ' + fmt_(entry.amount, entry.currency) + ' · ' + entry.category +
+        (entry.merchant !== 'Unknown' ? ' · ' + entry.merchant : '')
+    };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function fmt_(v, cur) {
+  var d = (cur === 'BHD' || cur === 'KWD' || cur === 'OMR') ? 3 : (cur === 'JPY' ? 0 : 2);
+  return cur + ' ' + Number(v).toFixed(d).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+}
+
+// ---------- Alerts (polled by the Android app for notifications) ----------
+
+function pushAlert_(kind, title, body, ref) {
+  var sh = sheet_('alerts');
+  sh.appendRow([Utilities.getUuid(), new Date().toISOString(), title, body, kind, ref || '']);
+  var extra = sh.getLastRow() - 1 - 300;          // keep the last 300
+  if (extra > 0) sh.deleteRows(2, extra);
+}
+
+// ---------- Budgets ----------
+
+function budgetInterval_(b, at) {
+  at = at || new Date();
+  var s, e;
+  switch (b.period) {
+    case 'daily': s = new Date(at.getFullYear(), at.getMonth(), at.getDate()); e = new Date(s); e.setDate(e.getDate() + 1); break;
+    case 'weekly':
+      s = new Date(at.getFullYear(), at.getMonth(), at.getDate() - ((at.getDay() + 6) % 7)); // Monday
+      e = new Date(s); e.setDate(e.getDate() + 7); break;
+    case 'yearly': s = new Date(at.getFullYear(), 0, 1); e = new Date(at.getFullYear() + 1, 0, 1); break;
+    case 'custom':
+      s = new Date(b.start); e = new Date(b.end); e.setDate(e.getDate() + 1); break;
+    default: s = new Date(at.getFullYear(), at.getMonth(), 1); e = new Date(at.getFullYear(), at.getMonth() + 1, 1);
+  }
+  return { start: s, end: e };
+}
+
+function checkBudgets_(entry) {
+  if (entry.type !== 'expense') return;
+  var budgets = readAll_('budgets');
+  if (!budgets.length) return;
+  var txs = readAll_('tx');
+  var props = PropertiesService.getScriptProperties();
+  budgets.forEach(function (b) {
+    if (b.category && b.category !== entry.category) return;
+    if ((b.currency || currency_()) !== entry.currency) return;
+    var iv = budgetInterval_(b);
+    var spent = txs.filter(function (t) {
+      var d = new Date(t.date);
+      return t.type === 'expense' && t.currency === entry.currency && d >= iv.start && d < iv.end &&
+        (!b.category || t.category === b.category);
+    }).reduce(function (a, t) { return a + Number(t.amount); }, 0) + Number(entry.amount);
+    var ratio = spent / Number(b.limit || 1);
+    var warn = Number(b.warnAt || 0.8);
+    var key = 'alert-' + b.id + '-' + iv.start.getTime();
+    var level = ratio >= 1 ? 'over' : ratio >= warn ? 'warn' : '';
+    if (!level || props.getProperty(key) === 'over' || props.getProperty(key) === level) return;
+    props.setProperty(key, level);
+    var name = b.category || 'Overall';
+    pushAlert_('budget', level === 'over' ? name + ' budget exceeded' : name + ' budget ' + Math.round(ratio * 100) + '% used',
+      level === 'over' ? 'Over by ' + fmt_(spent - b.limit, entry.currency)
+        : fmt_(b.limit - spent, entry.currency) + ' left', b.id);
+  });
+}
+
+// ---------- API for the web app (google.script.run) and the Android app ----------
+
+function api_getData(k) {
+  checkKey_(k);
+  return {
+    currency: currency_(),
+    url: ScriptApp.getService().getUrl(),
+    transactions: readAll_('tx').map(clean_),
+    budgets: readAll_('budgets').map(clean_),
+    categories: readAll_('categories').map(clean_),
+    builtins: PP.CATEGORIES
+  };
+}
+
+function api_since(k, t) {
+  checkKey_(k);
+  var alerts = readAll_('alerts').filter(function (a) { return new Date(a.time).getTime() > t; }).map(clean_);
+  return { now: Date.now(), alerts: alerts };
+}
+
+function clean_(o) { var c = {}; Object.keys(o).forEach(function (x) { if (x !== '_row') c[x] = o[x]; }); return c; }
+
+/** Create or update a transaction from the web/Android form. */
+function api_save(k, e) {
+  checkKey_(k);
+  var amount = Number(e.amount);
+  if (!(amount > 0)) throw new Error('Enter an amount.');
+  var entry = {
+    id: e.id || '', date: e.date ? new Date(e.date).toISOString() : new Date().toISOString(), amount: amount,
+    currency: e.currency || currency_(), type: e.type === 'income' ? 'income' : 'expense',
+    category: e.category || (e.type === 'income' ? 'Income' : 'Other'),
+    merchant: (e.merchant && String(e.merchant).trim()) || 'Unknown', bank: e.bank || '', account: e.account || '',
+    source: e.source || 'manual', note: e.note || '', raw: e.raw || '', review: 0, photo: e.photo || ''
+  };
+  if (e.rememberCategory) learn_(entry.merchant, entry.category);
+  if (entry.id) {
+    var row = findRow_('tx', entry.id);
+    if (!row) throw new Error('Entry not found.');
+    entry.created = row.created;
+    sheet_('tx').getRange(row._row, 1, 1, SHEETS.tx.cols.length).setValues([rowOf_('tx', entry)]);
+    return entry;
+  }
+  return record_(entry).entry;
+}
+
+function api_delete(k, id) {
+  checkKey_(k);
+  var row = findRow_('tx', id);
+  if (row) sheet_('tx').deleteRow(row._row);
+  return true;
+}
+
+/** Preview what an SMS would record (used by "Paste SMS"). */
+function api_parse(k, text) {
+  checkKey_(k);
+  var p = PP.parse(text, currency_());
+  if (!p) return null;
+  p.category = PP.categorize(p.merchant, text, p.isIncome, learnedRules_());
+  p.bank = PP.detectBank(text, null);
+  return p;
+}
+
+function api_logSms(k, text) {
+  checkKey_(k);
+  return logSms_({ text: text });
+}
+
+function api_saveBudget(k, b) {
+  checkKey_(k);
+  if (!(Number(b.limit) > 0)) throw new Error('Enter a limit.');
+  var obj = {
+    id: b.id || Utilities.getUuid(), category: b.category || '', period: b.period || 'monthly', limit: Number(b.limit),
+    currency: b.currency || currency_(), start: b.start || '', end: b.end || '', warnAt: Number(b.warnAt || 0.8),
+    created: b.created || new Date().toISOString()
+  };
+  var row = b.id ? findRow_('budgets', b.id) : null;
+  if (row) sheet_('budgets').getRange(row._row, 1, 1, SHEETS.budgets.cols.length).setValues([rowOf_('budgets', obj)]);
+  else sheet_('budgets').appendRow(rowOf_('budgets', obj));
+  return obj;
+}
+
+function api_deleteBudget(k, id) {
+  checkKey_(k);
+  var row = findRow_('budgets', id);
+  if (row) sheet_('budgets').deleteRow(row._row);
+  return true;
+}
+
+function api_addCategory(k, c) {
+  checkKey_(k);
+  var name = String(c.name || '').trim();
+  if (!name) throw new Error('Enter a name.');
+  var exists = PP.CATEGORIES.concat(readAll_('categories')).some(function (x) {
+    return String(x.name).toLowerCase() === name.toLowerCase();
+  });
+  if (exists) throw new Error('That category already exists.');
+  sheet_('categories').appendRow([name, c.icon || '🏷️', c.color || '#10B981']);
+  return true;
+}
+
+function api_deleteCategory(k, name) {
+  checkKey_(k);
+  readAll_('categories').reverse().forEach(function (r) {
+    if (r.name === name) sheet_('categories').deleteRow(r._row);
+  });
+  return true;
+}
+
+function api_setCurrency(k, cur) {
+  checkKey_(k);
+  PropertiesService.getScriptProperties().setProperty('CURRENCY', String(cur || 'BHD').toUpperCase());
+  return true;
+}
+
+/** Store a photo attachment in Drive (folder "Pocket Pulse attachments"); returns its link. */
+function api_uploadPhoto(k, base64, mime, name) {
+  checkKey_(k);
+  var folders = DriveApp.getFoldersByName('Pocket Pulse attachments');
+  var folder = folders.hasNext() ? folders.next() : DriveApp.createFolder('Pocket Pulse attachments');
+  var blob = Utilities.newBlob(Utilities.base64Decode(base64), mime || 'image/jpeg', name || ('receipt-' + Date.now() + '.jpg'));
+  var file = folder.createFile(blob);
+  return 'https://drive.google.com/file/d/' + file.getId() + '/view';
+}

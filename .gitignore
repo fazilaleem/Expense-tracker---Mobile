@@ -3,3 +3,8 @@ xcuserdata/
 DerivedData/
 .DS_Store
 build/
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+web/dist/preview.html

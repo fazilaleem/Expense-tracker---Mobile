@@ -3,6 +3,8 @@ name: Build IPA
 on:
   push:
     branches: [main]
+    # Only when the iOS app itself changes (saves macOS minutes).
+    paths: ['ExpenseTracker/**', 'ExpenseTrackerTests/**', 'project.yml', '.github/workflows/build-ipa.yml']
   workflow_dispatch:
 
 permissions:
