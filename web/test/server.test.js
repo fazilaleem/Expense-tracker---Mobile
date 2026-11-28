@@ -27,5 +27,13 @@ test('web app API through doPost', () => {
 });
 test('page is served with key and API URL filled in', () => {
   const html = ctx.doGet({ parameter: { k: key } }).html;
-  assert.ok(html.includes(`const KEY = '${key}'`)); assert.ok(html.includes("const API_URL = 'https://script.google.com"));
+  assert.ok(html.includes(`window.__PP_K = '${key}'`)); assert.ok(html.includes("window.__PP_U = 'https://script.google.com"));
+  // HtmlService strips JS comments with a naive scanner: the served script must contain nothing it could mistake for one.
+  const script = html.match(/<script>([\s\S]*?)<\/script>/)[1];
+  const outsideUrl = script.replace(/'https:\/\/[^']*'/, "''");
+  assert.ok(!outsideUrl.includes('/*') && !outsideUrl.includes('//'));
+  const b64 = script.match(/\('([A-Za-z0-9_-]{100,})'\)/)[1];
+  const code = Buffer.from(b64.replace(/-/g, '+').replace(/_/g, '/'), 'base64').toString('utf8');
+  assert.ok(code.includes('const KEY = window.__PP_K;') && code.includes('accept="image/*"'));
+  new Function(code);   // decodes to valid JavaScript
 });
