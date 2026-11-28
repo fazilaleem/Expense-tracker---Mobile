@@ -58,7 +58,11 @@ function doGet(e) {
   if (p.action === 'data') return json_(api_getData(p.k));
   if (p.action === 'since') return json_(api_since(p.k, Number(p.t || 0)));
   if (p.action === 'ping') return json_({ ok: true, currency: currency_() });
-  return HtmlService.createHtmlOutput(PAGE_HTML.replace('__PP_KEY__', function () { return String(p.k).replace(/[^A-Za-z0-9]/g, ''); }))
+  var safeKey = String(p.k).replace(/[^A-Za-z0-9]/g, '');
+  var apiUrl = ScriptApp.getService().getUrl();
+  return HtmlService.createHtmlOutput(PAGE_HTML
+      .replace('__PP_KEY__', function () { return safeKey; })
+      .replace('__PP_URL__', function () { return apiUrl; }))
     .setTitle('Pocket Pulse')
     .addMetaTag('viewport', 'width=device-width, initial-scale=1, viewport-fit=cover')
     .setXFrameOptionsMode(HtmlService.XFrameOptionsMode.ALLOWALL);
@@ -73,6 +77,13 @@ function doPost(e) {
     var p = (e && e.parameter) || {};
     Object.keys(p).forEach(function (k) { if (body[k] === undefined) body[k] = p[k]; });
     checkKey_(body.k);
+    // Web app / Android calls: {k, fn, args}
+    if (body.fn) {
+      if (API_FUNCTIONS.indexOf(body.fn) < 0) throw new Error('Unknown function ' + body.fn);
+      var args = [body.k].concat(body.args || []);
+      var fn = (typeof globalThis !== "undefined" ? globalThis : this)[body.fn];
+      return json_({ ok: true, result: fn.apply(null, args) });
+    }
     var kind = String(body.kind || (body.amount && !body.text ? 'wallet' : 'sms')).toLowerCase();
     var result;
     if (kind === 'wallet') result = logWallet_(body);
@@ -80,9 +91,14 @@ function doPost(e) {
     else result = logSms_(body);
     return json_(result);
   } catch (err) {
-    return json_({ status: 'error', summary: String(err && err.message || err) });
+    var msg = String(err && err.message || err);
+    return json_(body.fn ? { ok: false, error: msg } : { status: 'error', summary: msg });
   }
 }
+
+/** Functions the web app may call through doPost. */
+var API_FUNCTIONS = ['api_getData', 'api_since', 'api_save', 'api_delete', 'api_parse', 'api_logSms', 'api_saveBudget',
+  'api_deleteBudget', 'api_addCategory', 'api_deleteCategory', 'api_setCurrency', 'api_uploadPhoto'];
 
 function json_(obj) {
   return ContentService.createTextOutput(JSON.stringify(obj)).setMimeType(ContentService.MimeType.JSON);

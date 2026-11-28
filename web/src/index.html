@@ -126,6 +126,7 @@ svg text{fill:var(--muted);font-size:11px}
 
 <script>
 const KEY = '__PP_KEY__';
+const API_URL = '__PP_URL__';   // this web app's /exec address – calls go straight to it (works with any Google sign-in state)
 const S = { tab: 'overview', data: null, month: firstOfMonth(new Date()),
   tx: { q: '', cat: '', bank: '', from: '', to: '' },
   ins: { scope: 'month', anchor: new Date(), from: '', to: '', cat: '', bank: '', breakdown: 'category' },
@@ -133,12 +134,28 @@ const S = { tab: 'overview', data: null, month: firstOfMonth(new Date()),
 const TABS = [['overview','📊','Overview'],['transactions','🧾','Transactions'],['insights','📈','Insights'],['budgets','🎯','Budgets'],['settings','⚙️','Settings']];
 
 // ---------- server ----------
-function call(fn, ...args) {
-  return new Promise((res, rej) => google.script.run.withSuccessHandler(res).withFailureHandler(e => rej(e))[fn](KEY, ...args));
+async function call(fn, ...args) {
+  if (!/^https:/.test(API_URL)) {   // local preview / fallback
+    return new Promise((res, rej) => google.script.run.withSuccessHandler(res).withFailureHandler(e => rej(e))[fn](KEY, ...args));
+  }
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), 30000);
+  try {
+    // text/plain keeps this a "simple" request (no CORS preflight); Apps Script replies via a redirect.
+    const r = await fetch(API_URL, { method: 'POST', body: JSON.stringify({ k: KEY, fn, args }), redirect: 'follow', signal: ctl.signal });
+    const j = await r.json();
+    if (!j.ok) throw new Error(j.error || 'Server error');
+    return j.result;
+  } catch (e) {
+    throw new Error(e.name === 'AbortError' ? 'The server took too long to answer. Check your connection and try again.' : (e.message || String(e)));
+  } finally {
+    clearTimeout(timer);
+  }
 }
+window.addEventListener('error', e => { const v = document.getElementById('view'); if (v && !S.data) v.innerHTML = `<div class="card empty"><div class="e">⚠️</div>${esc(e.message)}</div>`; });
 async function load(silent) {
   try { S.data = await call('api_getData'); render(); }
-  catch (e) { if (!silent) document.getElementById('view').innerHTML = `<div class="card empty"><div class="e">⚠️</div>${esc(e.message || e)}</div>`; }
+  catch (e) { if (!silent) document.getElementById('view').innerHTML = `<div class="card empty"><div class="e">⚠️</div><b>Couldn't load your data</b><p class="small">${esc(e.message || e)}</p><button class="btn p" onclick="load()">Try again</button></div>`; }
 }
 
 // ---------- helpers ----------

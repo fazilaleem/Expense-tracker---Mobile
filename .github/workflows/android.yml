@@ -27,10 +27,12 @@ jobs:
       - name: Parser tests (same rules as the app)
         run: node --test web/test/parser.test.js
 
-      - name: Build Google Apps Script file
+      - name: Build Google Apps Script file and test it
         run: |
           node web/build.js
           cp web/dist/Code.gs PocketPulse-Code.gs
+          cp web/dist/Code.gs /tmp/code-check.js && node --check /tmp/code-check.js
+          node --test web/test/server.test.js
 
       - uses: actions/setup-java@v4
         with:
