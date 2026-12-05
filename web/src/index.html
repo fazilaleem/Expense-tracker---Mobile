@@ -43,7 +43,7 @@ nav.tabs button.on .i{filter:none;opacity:1}
 .hero{background:var(--hero);color:#fff;border-radius:26px;padding:20px;margin-bottom:16px;position:relative;overflow:hidden;cursor:pointer;box-shadow:0 14px 30px rgba(4,120,87,.25)}
 .hero:before{content:"";position:absolute;width:240px;height:240px;border-radius:50%;background:rgba(255,255,255,.08);right:-60px;top:-110px}
 .hero .lbl{opacity:.8;font-weight:500;display:flex;justify-content:space-between}
-.hero .big{font-size:40px;font-weight:800;letter-spacing:-1px;margin:6px 0 10px;font-variant-numeric:tabular-nums}
+.hero .big{font-size:clamp(30px,10vw,40px);white-space:nowrap;font-weight:800;letter-spacing:-1px;margin:6px 0 10px;font-variant-numeric:tabular-nums}
 .hero .figs{display:flex;gap:22px;flex-wrap:wrap}
 .hero .figs div span{display:block;font-size:12px;opacity:.75}
 .hero .figs div b{font-size:16px}
@@ -55,7 +55,13 @@ nav.tabs button.on .i{filter:none;opacity:1}
 .hero .chip{background:rgba(255,255,255,.16);border:0;color:#fff;font-size:12px;font-weight:600;padding:5px 10px;cursor:default}
 .scrollx{display:flex;gap:8px;overflow-x:auto;padding-bottom:4px;scrollbar-width:none}
 .grid2{display:grid;grid-template-columns:1fr 1fr;gap:10px}
-.filters{display:grid;grid-template-columns:1.2fr 1fr 1fr;gap:10px;margin-top:10px}
+.grid2>*,.grid3>*,.filters>*{min-width:0}
+/* iOS Safari gives date inputs an intrinsic width and no placeholder: make them fill their cell and stay visible */
+input[type=date].f,input[type=datetime-local].f{-webkit-appearance:none;appearance:none;display:block;min-width:0;max-width:100%;min-height:46px;line-height:22px;text-align:left}
+input[type=date].f::-webkit-date-and-time-value{text-align:left}
+.dlabel{position:relative;display:block}
+.dlabel span{position:absolute;left:12px;top:-8px;font-size:11px;font-weight:600;color:var(--muted);background:var(--card);padding:0 4px;border-radius:4px;z-index:1}
+.filters{display:grid;grid-template-columns:1.2fr 1fr 1fr;gap:16px 10px;margin-top:12px}
 @media (max-width:600px){.filters{grid-template-columns:1fr 1fr}.filters select{grid-column:1/-1}}.grid3{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}
 .tile{background:var(--elev);border:1px solid var(--stroke);border-radius:14px;padding:12px}
 .tile span{display:block;color:var(--muted);font-size:12px;font-weight:500}
@@ -92,7 +98,8 @@ label.l{display:block;font-size:12.5px;color:var(--muted);font-weight:600;margin
 .sheet h2{margin:0 0 6px;font-size:20px;display:flex;justify-content:space-between;align-items:center}
 .close{border:0;background:var(--elev);width:32px;height:32px;border-radius:16px;cursor:pointer}
 .amount{display:flex;align-items:baseline;justify-content:center;gap:8px;margin:10px 0}
-.amount input{font-size:42px;font-weight:800;width:220px;text-align:center;border:0;background:none;outline:none}
+.amount input{font-size:clamp(32px,10vw,42px);font-weight:800;width:220px;max-width:60%;text-align:center;border:0;background:none;outline:none}
+.amount{align-items:center}
 .catgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(78px,1fr));gap:10px}
 .cat{display:flex;flex-direction:column;align-items:center;gap:5px;font-size:11.5px;color:var(--muted);cursor:pointer;padding:6px 2px;border-radius:12px;border:1px solid transparent;background:none}
 .cat .ico{width:44px;height:44px}
@@ -105,7 +112,7 @@ label.l{display:block;font-size:12.5px;color:var(--muted);font-weight:600;margin
 .legend{display:flex;gap:16px;font-size:12px;color:var(--muted);margin-top:8px;flex-wrap:wrap}
 .legend i{display:inline-block;width:14px;height:3px;border-radius:2px;margin-right:6px;vertical-align:middle}
 svg text{fill:var(--muted);font-size:11px}
-.pill{display:inline-block;padding:3px 9px;border-radius:999px;font-size:12px;font-weight:600;background:var(--elev)}
+.pill{display:inline-block;white-space:nowrap;padding:3px 9px;border-radius:999px;font-size:12px;font-weight:600;background:var(--elev)}
 .raw{font:12.5px ui-monospace,Menlo,monospace;background:var(--elev);border-radius:12px;padding:10px;white-space:pre-wrap;color:var(--muted)}
 .code{font:13px ui-monospace,Menlo,monospace;background:var(--elev);border-radius:10px;padding:9px;word-break:break-all;user-select:all}
 .loading{display:grid;place-items:center;height:60vh;color:var(--muted)}
@@ -463,8 +470,8 @@ function viewTransactions() {
     </div>
     <div class="filters">
       <select class="f" onchange="S.tx.bank=this.value;render()"><option value="">All banks</option>${banks.map(b => `<option ${f.bank === b ? 'selected' : ''}>${esc(b)}</option>`).join('')}</select>
-      <input class="f" type="date" value="${f.from}" onchange="S.tx.from=this.value;render()" title="From">
-      <input class="f" type="date" value="${f.to}" onchange="S.tx.to=this.value;render()" title="To">
+      <label class="dlabel"><span>From</span><input class="f" type="date" value="${f.from}" onchange="S.tx.from=this.value;render()"></label>
+      <label class="dlabel"><span>To</span><input class="f" type="date" value="${f.to}" onchange="S.tx.to=this.value;render()"></label>
     </div>
     ${(f.cat || f.bank || f.from || f.to || f.q) ? `<div class="small muted" style="margin-top:10px;display:flex;justify-content:space-between">
       <span>${list.length} results · spent ${esc(money(sum(mainCur(list).filter(t => t.type === 'expense'))))}</span>
@@ -505,13 +512,13 @@ function viewInsights() {
 
   let html = `<div class="seg">${['month', 'year', 'custom'].map(x => `<button class="${I.scope === x ? 'on' : ''}" onclick="S.ins.scope='${x}';render()">${x[0].toUpperCase() + x.slice(1)}</button>`).join('')}</div>`;
   html += I.scope === 'custom'
-    ? `<div class="grid2" style="margin:12px 0"><input class="f" type="date" value="${I.from}" onchange="S.ins.from=this.value;render()"><input class="f" type="date" value="${I.to}" onchange="S.ins.to=this.value;render()"></div>`
+    ? `<div class="grid2" style="margin:18px 0 12px"><label class="dlabel"><span>From</span><input class="f" type="date" value="${I.from}" onchange="S.ins.from=this.value;render()"></label><label class="dlabel"><span>To</span><input class="f" type="date" value="${I.to}" onchange="S.ins.to=this.value;render()"></label></div>`
     : `<div class="switcher"><button onclick="shiftIns(-1)">‹</button><b>${title}</b><button ${isCur ? 'disabled' : ''} onclick="shiftIns(1)">›</button></div>`;
   html += `<div class="grid2" style="margin-bottom:16px">
     <select class="f" onchange="S.ins.cat=this.value;render()"><option value="">All categories</option>${cats.map(c => `<option value="${esc(c)}" ${I.cat === c ? 'selected' : ''}>${cat(c).icon} ${esc(c)}</option>`).join('')}</select>
     <select class="f" onchange="S.ins.bank=this.value;render()"><option value="">All banks</option>${banks.map(b => `<option ${I.bank === b ? 'selected' : ''}>${esc(b)}</option>`).join('')}</select></div>`;
   html += `<div class="cols"><div><div class="card"><div style="display:flex;justify-content:space-between;align-items:flex-start">
-      <div><div class="muted small">Net</div><div style="font-size:32px;font-weight:800" class="${net >= 0 ? 'pos' : 'neg'}">${net >= 0 ? '+' : '−'}${esc(money(Math.abs(net)))}</div></div>
+      <div style="min-width:0"><div class="muted small">Net</div><div style="font-size:clamp(24px,7.5vw,32px);font-weight:800;white-space:nowrap" class="${net >= 0 ? 'pos' : 'neg'}">${net >= 0 ? '+' : '−'}${esc(money(Math.abs(net)))}</div></div>
       ${change !== null ? `<span class="pill" style="color:${change > 0.05 ? 'var(--danger)' : 'var(--em)'}">${change >= 0 ? '↗ +' : '↘ −'}${Math.min(999, Math.round(Math.abs(change) * 100))}% spend</span>` : ''}</div>
     <div class="grid2" style="margin-top:14px">
       <div class="tile"><span>↙ Income</span><b class="pos">${esc(money(income))}</b></div>
@@ -743,7 +750,7 @@ function drawBudget() {
   const cats = allCats().filter(c => c.name !== 'Income');
   const iso = d => d ? new Date(d).toISOString().slice(0, 10) : '';
   openModal(`<h2>${BF.id ? 'Edit budget' : 'New budget'} <button class="close" onclick="closeModal()">✕</button></h2>
-    <div class="amount"><span class="muted" style="font-size:18px;font-weight:700">${esc(S.data.currency)}</span><input inputmode="decimal" placeholder="Limit" value="${BF.limit}" oninput="BF.limit=this.value" style="width:200px"></div>
+    <div class="amount"><span class="muted" style="font-size:18px;font-weight:700">${esc(S.data.currency)}</span><input inputmode="decimal" placeholder="0.000" value="${BF.limit}" oninput="BF.limit=this.value" style="width:200px"></div>
     <label class="l">Period</label><div class="seg">${[['daily', 'Day'], ['weekly', 'Week'], ['monthly', 'Month'], ['yearly', 'Year'], ['custom', 'Custom']].map(([k, l]) =>
       `<button class="${BF.period === k ? 'on' : ''}" onclick="BF.period='${k}';drawBudget()">${l}</button>`).join('')}</div>
     ${BF.period === 'custom' ? `<div class="grid2"><div><label class="l">From</label><input class="f" type="date" value="${iso(BF.start)}" onchange="BF.start=this.value"></div>
