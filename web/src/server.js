@@ -236,7 +236,8 @@ function record_(entry) {
       var r = rows[i];
       var dt = Math.abs(now - new Date(r.date));
       if (dt <= 15 * 60 * 1000 && Math.abs(Number(r.amount) - entry.amount) < 0.0005 && r.currency === entry.currency &&
-          r.type === entry.type && (r.source !== entry.source || r.raw === entry.raw)) { dup = r; break; }
+          (r.type === entry.type || (r.type === 'transfer' && r.raw === entry.raw)) &&
+          (r.source !== entry.source || r.raw === entry.raw)) { dup = r; break; }
     }
     if (dup) {
       var sh = sheet_('tx');
@@ -248,6 +249,22 @@ function record_(entry) {
     entry.id = Utilities.getUuid();
     entry.date = entry.date || now.toISOString();
     entry.created = now.toISOString();
+
+    // Money moved between your own accounts: the out-going and in-coming legs become one internal transfer.
+    var leg = findTransferLeg_(entry, rows);
+    if (leg) {
+      var out = entry.type === 'expense' ? entry : leg, inn = entry.type === 'expense' ? leg : entry;
+      markTransfer_(leg);
+      entry.type = 'transfer';
+      entry.category = 'Transfers';
+      sheet_('tx').appendRow(rowOf_('tx', entry));
+      pushAlert_('tx', '⇄ ' + fmt_(entry.amount, entry.currency) + ' · Transfer',
+        (out.bank || '?') + ' → ' + (inn.bank || '?'), entry.id);
+      return { status: 'logged', entry: entry,
+        summary: 'Internal transfer ' + fmt_(entry.amount, entry.currency) + ' ' + (out.bank || '') + ' → ' + (inn.bank || '') +
+          ' (not counted as income or expense)' };
+    }
+
     sheet_('tx').appendRow(rowOf_('tx', entry));
     pushAlert_('tx', (entry.type === 'income' ? '+' : '−') + fmt_(entry.amount, entry.currency) + ' · ' + entry.category,
       [entry.merchant !== 'Unknown' ? entry.merchant : '', entry.bank].filter(String).join(' · ') || entry.source, entry.id);
@@ -260,6 +277,56 @@ function record_(entry) {
   } finally {
     lock.releaseLock();
   }
+}
+
+// ---------- Internal transfers ----------
+
+var TRANSFER_WINDOW_MS = 15 * 60 * 1000;
+
+function transferLike_(t) {
+  return t.category === 'Transfers' ||
+    /\b(transfer(?:red)?|trf|iban|fawri\+?|fawateer|benefit ?pay|beneficiary|own account|between accounts)\b/i.test(String(t.raw || ''));
+}
+
+/** Same amount & currency, one expense + one income, within 15 minutes, different (or unknown) banks, and transfer-like. */
+function isTransferPair_(a, b) {
+  var types = [a.type, b.type].sort().join('/');
+  if (types !== 'expense/income') return false;
+  if (a.currency !== b.currency || Math.abs(Number(a.amount) - Number(b.amount)) >= 0.0005) return false;
+  if (Math.abs(new Date(a.date) - new Date(b.date)) > TRANSFER_WINDOW_MS) return false;
+  if (a.bank && b.bank && String(a.bank).toLowerCase() === String(b.bank).toLowerCase()) return false;
+  return transferLike_(a) || transferLike_(b);
+}
+
+function findTransferLeg_(entry, rows) {
+  for (var i = rows.length - 1; i >= 0 && i >= rows.length - 50; i--) {
+    if (isTransferPair_(entry, rows[i])) return rows[i];
+  }
+  return null;
+}
+
+function markTransfer_(row) {
+  var sh = sheet_('tx');
+  sh.getRange(row._row, SHEETS.tx.cols.indexOf('type') + 1).setValue('transfer');
+  sh.getRange(row._row, SHEETS.tx.cols.indexOf('category') + 1).setValue('Transfers');
+  row.type = 'transfer';
+  row.category = 'Transfers';
+}
+
+/** Re-scan everything recorded so far and turn matching out/in pairs into internal transfers. Safe to run any time. */
+function fixTransfers() {
+  var rows = readAll_('tx').sort(function (a, b) { return new Date(a.date) - new Date(b.date); });
+  var fixed = 0;
+  for (var i = 0; i < rows.length; i++) {
+    if (rows[i].type === 'transfer') continue;
+    for (var j = i + 1; j < rows.length && new Date(rows[j].date) - new Date(rows[i].date) <= TRANSFER_WINDOW_MS; j++) {
+      if (rows[j].type !== 'transfer' && isTransferPair_(rows[i], rows[j])) {
+        markTransfer_(rows[i]); markTransfer_(rows[j]); fixed++; break;
+      }
+    }
+  }
+  Logger.log('Internal transfers found: ' + fixed);
+  return fixed;
 }
 
 function fmt_(v, cur) {
@@ -326,6 +393,12 @@ function checkBudgets_(entry) {
 
 function api_getData(k) {
   checkKey_(k);
+  var props = PropertiesService.getScriptProperties();
+  if (!props.getProperty('TRANSFER_FIX_V1')) {
+    var lock = LockService.getScriptLock();
+    lock.waitLock(20000);
+    try { fixTransfers(); props.setProperty('TRANSFER_FIX_V1', '1'); } finally { lock.releaseLock(); }
+  }
   return {
     currency: currency_(),
     url: ScriptApp.getService().getUrl(),
@@ -351,7 +424,7 @@ function api_save(k, e) {
   if (!(amount > 0)) throw new Error('Enter an amount.');
   var entry = {
     id: e.id || '', date: e.date ? new Date(e.date).toISOString() : new Date().toISOString(), amount: amount,
-    currency: e.currency || currency_(), type: e.type === 'income' ? 'income' : 'expense',
+    currency: e.currency || currency_(), type: e.type === 'income' || e.type === 'transfer' ? e.type : 'expense',
     category: e.category || (e.type === 'income' ? 'Income' : 'Other'),
     merchant: (e.merchant && String(e.merchant).trim()) || 'Unknown', bank: e.bank || '', account: e.account || '',
     source: e.source || 'manual', note: e.note || '', raw: e.raw || '', review: 0, photo: e.photo || ''

@@ -360,9 +360,9 @@ function ring(ratio, color, size) {
 // ---------- rows ----------
 function txRow(t) {
   const c = cat(t.category);
-  const sub = [fmtTime(t.d), t.bank].filter(Boolean).join(' · ');
+  const sub = [fmtTime(t.d), t.bank, t.type === 'transfer' ? 'internal transfer' : ''].filter(Boolean).join(' · ');
   return `<div class="row" onclick="editTx('${t.id}')">${icoHTML(c)}<div class="main"><div class="t">${esc(c.name)}${Number(t.review) ? ' <span class="warn">●</span>' : ''}</div>
-    <div class="s">${esc(sub)}</div></div><div class="amt ${t.type === 'income' ? 'pos' : ''}">${t.type === 'income' ? '+' : '−'}${esc(money(t.amount, t.currency))}</div></div>`;
+    <div class="s">${esc(sub)}</div></div><div class="amt ${t.type === 'income' ? 'pos' : ''}" ${t.type === 'transfer' ? 'style="color:var(--muted)" title="Internal transfer – not counted"' : ''}>${t.type === 'income' ? '+' : t.type === 'transfer' ? '⇄ ' : '−'}${esc(money(t.amount, t.currency))}</div></div>`;
 }
 
 // ---------- Overview ----------
@@ -677,7 +677,8 @@ function drawEdit() {
   const cats = allCats().filter(c => F.type === 'income' || c.name !== 'Income');
   openModal(`<h2>${F.id ? 'Edit' : F.type === 'income' ? 'New income' : 'New expense'} <button class="close" onclick="closeModal()">✕</button></h2>
     ${F.id ? '' : `<button class="btn" style="width:100%;margin-top:8px" onclick="pasteSms(true)">📋 Fill from a bank SMS</button>`}
-    <div class="seg" style="margin-top:14px">${['expense', 'income'].map(x => `<button class="${F.type === x ? 'on' : ''}" onclick="F.type='${x}';drawEdit()">${x === 'expense' ? 'Expense' : 'Income'}</button>`).join('')}</div>
+    <div class="seg" style="margin-top:14px">${['expense', 'income', 'transfer'].map(x => `<button class="${F.type === x ? 'on' : ''}" onclick="F.type='${x}';${x === 'transfer' ? "F.category='Transfers';" : ''}drawEdit()">${{ expense: 'Expense', income: 'Income', transfer: 'Transfer' }[x]}</button>`).join('')}</div>
+    ${F.type === 'transfer' ? '<div class="tiny muted" style="margin-top:6px;text-align:center">Money moved between your own accounts – not counted as income or expense.</div>' : ''}
     <div class="amount"><select class="f" style="width:auto" onchange="F.currency=this.value">${['BHD', 'KWD', 'SAR', 'AED', 'QAR', 'OMR', 'USD', 'EUR', 'GBP', 'INR'].map(c => `<option ${F.currency === c ? 'selected' : ''}>${c}</option>`).join('')}</select>
       <input id="amt" inputmode="decimal" placeholder="0" value="${F.amount}" oninput="F.amount=this.value" class="${F.type === 'income' ? 'pos' : ''}"></div>
     <label class="l">Category</label><div class="catgrid">${cats.map(c => `<button class="cat ${F.category === c.name ? 'on' : ''}" onclick="F.category='${esc(c.name)}';drawEdit()">${icoHTML(c)}${esc(c.short)}</button>`).join('')}

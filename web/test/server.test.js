@@ -37,3 +37,20 @@ test('page is served with key and API URL filled in', () => {
   assert.ok(code.includes('const KEY = window.__PP_K;') && code.includes('accept="image/*"'));
   new Function(code);   // decodes to valid JavaScript
 });
+
+test('own-account transfer: KFH out + Al Salam in become one internal transfer', () => {
+  const out = post({ k: key, text: 'BHD 5.000 transferred to IBAN BH45ALSA00188681150000 from your KFH account XXXX2021', bank: 'KFH', recordAs: 'expense' });
+  assert.equal(out.entry.type, 'expense');
+  const inn = post({ k: key, text: 'BHD 5.000 has been credited to your account XXXX81150000 via Fawri+', bank: 'Al Salam Bank' });
+  assert.equal(inn.entry.type, 'transfer');
+  const data = post({ k: key, fn: 'api_getData', args: [] }).result.transactions;
+  const legs = data.filter(t => Math.abs(Number(t.amount) - 5) < 1e-6);
+  assert.equal(legs.length, 2);
+  assert.ok(legs.every(t => t.type === 'transfer' && t.category === 'Transfers'));
+});
+
+test('same-amount expense and income at the same bank are not a transfer', () => {
+  post({ k: key, text: 'BHD 7.000 has been debited from your account XXXX1111 at CARREFOUR on 12/12', bank: 'KFH' });
+  const r = post({ k: key, text: 'BHD 7.000 refund credited to your account XXXX1111', bank: 'KFH' });
+  assert.equal(r.entry.type, 'income');
+});
