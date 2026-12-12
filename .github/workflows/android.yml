@@ -6,6 +6,9 @@ on:
     paths: ['android/**', 'web/**', '.github/workflows/android.yml']
   workflow_dispatch:
 
+permissions:
+  contents: write   # publish the APK to the "android-latest" release
+
 concurrency:
   group: android-${{ github.ref }}
   cancel-in-progress: true
@@ -56,3 +59,20 @@ jobs:
             PocketPulse.apk
             PocketPulse-Code.gs
           retention-days: 60
+
+      # Fixed download link for the tab:
+      # https://github.com/<owner>/<repo>/releases/download/android-latest/PocketPulse.apk
+      - name: Publish to the android-latest release
+        if: github.ref == 'refs/heads/main'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: android-latest
+          name: Pocket Pulse – latest Android build
+          body: |
+            Latest Pocket Pulse build (run ${{ github.run_number }}, commit ${{ github.sha }}).
+            • PocketPulse.apk – open on the Galaxy Tab to install or update.
+            • PocketPulse-Code.gs – paste into Google Apps Script, then Deploy ▸ Manage deployments ▸ New version.
+          files: |
+            PocketPulse.apk
+            PocketPulse-Code.gs
+          make_latest: true
