@@ -53,6 +53,13 @@ final class Expense {
     /// Optional supporting image (receipt, invoice…), stored outside the database file.
     @Attribute(.externalStorage) var photo: Data?
     var createdAt: Date = Date()
+    /// Money moved between your own accounts. Counted as neither income nor spending.
+    var isTransfer: Bool = false
+    /// Instalments made by splitting one amount share this id.
+    var seriesID: UUID?
+    /// 1-based position in the series ("instalment 2/6").
+    var seriesIndex: Int = 0
+    var seriesCount: Int = 0
 
     init(amount: Double,
          currency: String,
@@ -107,6 +114,7 @@ final class Expense {
     var detailLine: String {
         var parts = [date.formatted(date: .omitted, time: .shortened)]
         if let b = bank, !b.isEmpty { parts.append(b) }
+        if let i = instalmentLabel { parts.append(i) }
         return parts.joined(separator: " · ")
     }
 
@@ -117,5 +125,18 @@ final class Expense {
     }
 
     /// Amount signed from the point of view of spending (expenses positive).
-    var signedSpend: Double { isIncome ? -amount : amount }
+    var signedSpend: Double { isTransfer ? 0 : (isIncome ? -amount : amount) }
+
+    /// Counts towards spending totals and budgets.
+    var isSpend: Bool { !isIncome && !isTransfer }
+    /// Counts towards income totals.
+    var isEarning: Bool { isIncome && !isTransfer }
+
+    /// "+", "−" or "⇄ " in front of the amount.
+    var amountPrefix: String { isTransfer ? "⇄ " : (isIncome ? "+" : "−") }
+
+    var isInstalment: Bool { seriesID != nil && seriesCount > 1 }
+
+    /// "instalment 2/6", or nil.
+    var instalmentLabel: String? { isInstalment ? "instalment \(seriesIndex)/\(seriesCount)" : nil }
 }

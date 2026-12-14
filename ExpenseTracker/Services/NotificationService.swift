@@ -56,7 +56,7 @@ enum NotificationService {
     ///   Carrefour · KFH ••1234
     static func postExpense(_ e: Expense, merged: Bool = false) {
         let content = UNMutableNotificationContent()
-        let sign = e.isIncome ? "+" : "−"
+        let sign = e.amountPrefix
         content.title = "\(sign)\(Formatters.money(e.amount, e.currency)) · \(e.style.rawValue)"
 
         var details: [String] = []

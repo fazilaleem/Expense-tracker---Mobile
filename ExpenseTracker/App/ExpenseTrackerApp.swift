@@ -8,6 +8,7 @@ struct ExpenseTrackerApp: App {
         if !DemoData.isEnabled { AppSettings.applyLocalCurrencyOnce() }
         NotificationService.configure()
         BudgetService.migrateLegacyMonthlyBudget()
+        ExpenseStore.fixTransfersOnce()
         if DemoData.isEnabled {
             DemoData.seedIfNeeded()
         } else if !underTest {

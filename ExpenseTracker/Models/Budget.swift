@@ -133,7 +133,7 @@ final class Budget {
     }
 
     func applies(to e: Expense) -> Bool {
-        !e.isIncome && e.currency == currency && (categoryRaw == nil || e.categoryRaw == categoryRaw)
+        e.isSpend && e.currency == currency && (categoryRaw == nil || e.categoryRaw == categoryRaw)
     }
 }
 

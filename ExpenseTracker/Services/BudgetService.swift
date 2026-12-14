@@ -14,8 +14,10 @@ enum BudgetService {
 
     /// Spending against a budget for any window (e.g. the previous period).
     static func status(of budget: Budget, interval: DateInterval, in expenses: [Expense]) -> BudgetStatus {
+        // Future-dated entries (e.g. later instalments) don't count until their day comes.
+        let now = Date.now
         let spent = expenses
-            .filter { budget.applies(to: $0) && interval.contains($0.date) }
+            .filter { budget.applies(to: $0) && interval.contains($0.date) && $0.date <= now }
             .reduce(0) { $0 + $1.amount }
         return BudgetStatus(spent: spent, limit: budget.limit, warnAt: budget.warnAt, interval: interval)
     }
@@ -24,7 +26,7 @@ enum BudgetService {
         let interval = budget.interval(at: date)
         let start = interval.start, end = interval.end
         let descriptor = FetchDescriptor<Expense>(predicate: #Predicate {
-            $0.date >= start && $0.date < end && $0.isIncome == false
+            $0.date >= start && $0.date < end && $0.isIncome == false && $0.isTransfer == false
         })
         let items = (try? ExpenseStore.context.fetch(descriptor)) ?? []
         return status(of: budget, at: date, in: items)
@@ -33,7 +35,8 @@ enum BudgetService {
     /// Call after an expense is added or edited. Fires at most one "almost used"
     /// and one "exceeded" notification per budget per period.
     static func evaluate(after expense: Expense) {
-        guard !expense.isIncome else { return }
+        // Transfers aren't spending, and a future-dated entry only counts once its day comes.
+        guard expense.isSpend, expense.date <= .now else { return }
         let ctx = ExpenseStore.context
         let budgets = (try? ctx.fetch(FetchDescriptor<Budget>())) ?? []
         for budget in budgets where budget.isEnabled && budget.limit > 0 && budget.applies(to: expense) {

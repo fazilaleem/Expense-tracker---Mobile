@@ -43,7 +43,7 @@ struct TransactionsView: View {
     }
 
     private var filteredSpend: Double {
-        filtered.filter { !$0.isIncome && $0.currency == currency }.reduce(0) { $0 + $1.amount }
+        filtered.filter { $0.isSpend && $0.currency == currency }.reduce(0) { $0 + $1.amount }
     }
 
     var body: some View {
@@ -110,7 +110,12 @@ struct TransactionsView: View {
                                 Divider()
                                 Button(role: .destructive) {
                                     withAnimation { context.delete(e); try? context.save() }
-                                } label: { Label("Delete", systemImage: "trash") }
+                                } label: { Label(e.isInstalment ? "Delete this instalment" : "Delete", systemImage: "trash") }
+                                if e.isInstalment, let series = e.seriesID {
+                                    Button(role: .destructive) {
+                                        withAnimation { _ = ExpenseStore.deleteSeries(series) }
+                                    } label: { Label("Delete all \(e.seriesCount) instalments", systemImage: "trash.fill") }
+                                }
                             }
                     }
                 } header: {
@@ -158,7 +163,7 @@ struct TransactionsView: View {
     }
 
     private func dayHeader(_ group: DayGroup) -> some View {
-        let spent = group.items.filter { !$0.isIncome && $0.currency == currency }.reduce(0) { $0 + $1.amount }
+        let spent = group.items.filter { $0.isSpend && $0.currency == currency }.reduce(0) { $0 + $1.amount }
         return HStack {
             Text(dayTitle(group.day))
                 .font(.subheadline.weight(.semibold))

@@ -22,7 +22,7 @@ enum CSVExporter {
                 e.categoryRaw,
                 String(format: "%.2f", e.amount),
                 e.currency,
-                e.isIncome ? "Income" : "Expense",
+                e.isTransfer ? "Transfer" : (e.isIncome ? "Income" : "Expense"),
                 e.source.label,
                 e.bank ?? "",
                 e.account ?? "",

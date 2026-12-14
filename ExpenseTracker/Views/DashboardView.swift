@@ -22,14 +22,14 @@ struct DashboardView: View {
     private var monthExpenses: [Expense] {
         allExpenses.filter { $0.date >= month && $0.date < monthEnd }
     }
-    private var spending: [Expense] { monthExpenses.filter { !$0.isIncome && $0.currency == currency } }
+    private var spending: [Expense] { monthExpenses.filter { $0.isSpend && $0.currency == currency } }
     private var total: Double { spending.reduce(0) { $0 + $1.amount } }
     private var income: Double {
-        monthExpenses.filter { $0.isIncome && $0.currency == currency }.reduce(0) { $0 + $1.amount }
+        monthExpenses.filter { $0.isEarning && $0.currency == currency }.reduce(0) { $0 + $1.amount }
     }
 
     private var otherCurrencyTotals: [(key: String, value: Double)] {
-        Dictionary(grouping: monthExpenses.filter { !$0.isIncome && $0.currency != currency }, by: \.currency)
+        Dictionary(grouping: monthExpenses.filter { $0.isSpend && $0.currency != currency }, by: \.currency)
             .mapValues { $0.reduce(0) { $0 + $1.amount } }
             .sorted { $0.value > $1.value }
     }
@@ -107,7 +107,7 @@ struct DashboardView: View {
         guard let prevStart = cal.date(byAdding: .month, value: -1, to: month) else { return nil }
         let elapsed = isCurrentMonth ? Date.now.timeIntervalSince(month) : monthEnd.timeIntervalSince(month)
         let prevEnd = min(prevStart.addingTimeInterval(elapsed), month)
-        let prev = allExpenses.filter { !$0.isIncome && $0.currency == currency && $0.date >= prevStart && $0.date < prevEnd }
+        let prev = allExpenses.filter { $0.isSpend && $0.currency == currency && $0.date >= prevStart && $0.date < prevEnd }
             .reduce(0) { $0 + $1.amount }
         guard prev > 0 else { return nil }
         return (total - prev) / prev
@@ -587,12 +587,12 @@ struct ExpenseRow: View {
             }
             .layoutPriority(1)
             Spacer(minLength: 6)
-            Text((expense.isIncome ? "+" : "−") + Formatters.money(expense.amount, expense.currency))
+            Text(expense.amountPrefix + Formatters.money(expense.amount, expense.currency))
                 .font(.system(.callout, design: .rounded).weight(.semibold))
                 .monospacedDigit()
                 .lineLimit(1)
                 .fixedSize()
-                .foregroundStyle(expense.isIncome ? Theme.income : .primary)
+                .foregroundStyle(expense.isTransfer ? .secondary : (expense.isIncome ? Theme.income : .primary))
         }
         .padding(.vertical, 6)
         .contentShape(Rectangle())

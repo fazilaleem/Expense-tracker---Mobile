@@ -74,16 +74,16 @@ struct InsightsView: View {
     private func items(in i: DateInterval) -> [Expense] { base.filter { $0.date >= i.start && $0.date < i.end } }
 
     private var current: [Expense] { items(in: interval) }
-    private var spending: [Expense] { current.filter { !$0.isIncome } }
+    private var spending: [Expense] { current.filter { $0.isSpend } }
     private var spent: Double { spending.reduce(0) { $0 + $1.amount } }
-    private var income: Double { current.filter(\.isIncome).reduce(0) { $0 + $1.amount } }
+    private var income: Double { current.filter(\.isEarning).reduce(0) { $0 + $1.amount } }
     private var net: Double { income - spent }
 
     /// Spending vs the same point of the previous period.
     private var change: Double? {
         let elapsed = isCurrent ? Date.now.timeIntervalSince(interval.start) : interval.duration
         let p = DateInterval(start: previousInterval.start, duration: min(elapsed, previousInterval.duration))
-        let prev = items(in: p).filter { !$0.isIncome }.reduce(0) { $0 + $1.amount }
+        let prev = items(in: p).filter { $0.isSpend }.reduce(0) { $0 + $1.amount }
         guard prev > 0 else { return nil }
         return (spent - prev) / prev
     }
@@ -94,7 +94,7 @@ struct InsightsView: View {
     }
 
     private var categoriesInUse: [CategoryStyle] {
-        Dictionary(grouping: all.filter { !$0.isIncome }, by: \.categoryRaw)
+        Dictionary(grouping: all.filter { $0.isSpend }, by: \.categoryRaw)
             .sorted { $0.value.count > $1.value.count }
             .map { CategoryStyle.of($0.key) }
     }
@@ -265,7 +265,7 @@ struct InsightsView: View {
     /// Running total by day of month: this period vs the previous one.
     private var cumulative: [Point] {
         func run(_ i: DateInterval, upTo lastDay: Int, series: String) -> [Point] {
-            let byDay = Dictionary(grouping: items(in: i).filter { !$0.isIncome }) { cal.component(.day, from: $0.date) }
+            let byDay = Dictionary(grouping: items(in: i).filter { $0.isSpend }) { cal.component(.day, from: $0.date) }
                 .mapValues { $0.reduce(0) { $0 + $1.amount } }
             var total = 0.0
             return (1...max(1, lastDay)).map { d in
@@ -283,8 +283,8 @@ struct InsightsView: View {
         (0..<12).compactMap { cal.date(byAdding: .month, value: $0, to: interval.start) }.map { m in
             let list = items(in: cal.dateInterval(of: .month, for: m)!)
             return MonthBar(month: m,
-                            spent: list.filter { !$0.isIncome }.reduce(0) { $0 + $1.amount },
-                            income: list.filter(\.isIncome).reduce(0) { $0 + $1.amount })
+                            spent: list.filter { $0.isSpend }.reduce(0) { $0 + $1.amount },
+                            income: list.filter(\.isEarning).reduce(0) { $0 + $1.amount })
         }
     }
 
@@ -553,8 +553,8 @@ struct InsightsView: View {
         Dictionary(grouping: base) { cal.startOfMonth(for: $0.date) }
             .map { m, list in
                 MonthTotal(month: m,
-                           spent: list.filter { !$0.isIncome }.reduce(0) { $0 + $1.amount },
-                           income: list.filter(\.isIncome).reduce(0) { $0 + $1.amount },
+                           spent: list.filter { $0.isSpend }.reduce(0) { $0 + $1.amount },
+                           income: list.filter(\.isEarning).reduce(0) { $0 + $1.amount },
                            count: list.count)
             }
             .sorted { $0.month > $1.month }
@@ -646,7 +646,7 @@ struct FilteredExpensesView: View {
     var body: some View {
         let sorted = expenses.sorted { $0.date > $1.date }
         let currency = sorted.first?.currency ?? AppSettings.defaultCurrency
-        let total = sorted.filter { !$0.isIncome }.reduce(0) { $0 + $1.amount }
+        let total = sorted.filter { $0.isSpend }.reduce(0) { $0 + $1.amount }
         List {
             Section {
                 HStack {

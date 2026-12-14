@@ -19,7 +19,9 @@ struct ExpenseEditView: View {
     @State private var categoryRaw = ExpenseCategory.other.rawValue
     @State private var userPickedCategory = false
     @State private var date = Date.now
-    @State private var isIncome = false
+    @State private var kind: EntryKind = .expense
+    @State private var splitOn = false
+    @State private var splitMonths = 3
     @State private var note = ""
     @State private var bank = ""
     @State private var account = ""
@@ -41,6 +43,11 @@ struct ExpenseEditView: View {
 
     private let columns = Array(repeating: GridItem(.flexible(), spacing: 10), count: 4)
 
+    private var isIncome: Bool { kind == .income }
+
+    /// Splitting is offered for new entries and for ones that aren't already part of a split.
+    private var canSplit: Bool { expense?.isInstalment != true }
+
     var body: some View {
         // Embedded (voice / receipt flows) already provide a NavigationStack.
         if (expense == nil && prefill == nil) || presentedAsSheet {
@@ -57,6 +64,7 @@ struct ExpenseEditView: View {
                 amountHeader.appearAnimation()
                 categoryCard.appearAnimation(delay: 0.05)
                 detailsCard.appearAnimation(delay: 0.1)
+                if canSplit { instalmentCard.appearAnimation(delay: 0.11) }
                 photoCard.appearAnimation(delay: 0.12)
                 if let e = expense { sourceCard(e).appearAnimation(delay: 0.15) }
             }
@@ -64,7 +72,7 @@ struct ExpenseEditView: View {
         }
         .scrollDismissesKeyboard(.interactively)
         .themedBackground()
-        .navigationTitle(expense == nil ? (isIncome ? "New income" : "New expense") : "Edit")
+        .navigationTitle(expense == nil ? kind.newTitle : "Edit")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             if expense == nil || presentedAsSheet {
@@ -76,13 +84,20 @@ struct ExpenseEditView: View {
                     .disabled((amount ?? 0) <= 0)
             }
         }
-        .confirmationDialog("Delete this transaction?", isPresented: $confirmDelete, titleVisibility: .visible) {
-            Button("Delete", role: .destructive) {
+        .confirmationDialog(expense?.isInstalment == true ? "Delete this instalment?" : "Delete this transaction?",
+                            isPresented: $confirmDelete, titleVisibility: .visible) {
+            Button(expense?.isInstalment == true ? "Delete only this instalment" : "Delete", role: .destructive) {
                 if let e = expense {
                     context.delete(e)
                     try? context.save()
                 }
                 dismiss()
+            }
+            if let e = expense, e.isInstalment, let series = e.seriesID {
+                Button("Delete all \(e.seriesCount) instalments", role: .destructive) {
+                    ExpenseStore.deleteSeries(series)
+                    dismiss()
+                }
             }
         }
         .alert("Couldn't read the SMS", isPresented: Binding(get: { pasteError != nil }, set: { if !$0 { pasteError = nil } })) {
@@ -148,12 +163,31 @@ struct ExpenseEditView: View {
 
     private var amountHeader: some View {
         VStack(spacing: 14) {
-            Picker("Type", selection: $isIncome.animation(.snappy)) {
-                Text("Expense").tag(false)
-                Text("Income").tag(true)
+            Picker("Type", selection: $kind.animation(.snappy)) {
+                Text("Expense").tag(EntryKind.expense)
+                Text("Income").tag(EntryKind.income)
+                Text("Transfer").tag(EntryKind.transfer)
             }
             .pickerStyle(.segmented)
-            .frame(maxWidth: 240)
+            .frame(maxWidth: 320)
+            .onChange(of: kind) { _, new in
+                // A transfer goes in Transfers unless you picked something yourself.
+                guard !userPickedCategory else { return }
+                withAnimation(.snappy) {
+                    switch new {
+                    case .transfer: categoryRaw = ExpenseCategory.transfer.rawValue
+                    case .income: categoryRaw = ExpenseCategory.income.rawValue
+                    case .expense:
+                        categoryRaw = Categorizer.categoryRaw(merchant: merchant, text: nil, isIncome: false)
+                    }
+                }
+            }
+            if kind == .transfer {
+                Text("Money moved between your own accounts. Not counted as income or spending.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+            }
 
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Menu {
@@ -172,7 +206,7 @@ struct ExpenseEditView: View {
                     .keyboardType(.decimalPad)
                     .focused($amountFocused)
                     .font(.system(size: 48, weight: .bold, design: .rounded))
-                    .foregroundStyle(isIncome ? Theme.income : .primary)
+                    .foregroundStyle(kind == .transfer ? .secondary : (isIncome ? Theme.income : .primary))
                     .fixedSize()
             }
             .frame(maxWidth: .infinity)
@@ -229,7 +263,7 @@ struct ExpenseEditView: View {
                 .buttonStyle(.plain)
             }
             let name = merchant.trimmingCharacters(in: .whitespaces)
-            if !name.isEmpty && !isIncome && name.lowercased() != "unknown" {
+            if !name.isEmpty && kind == .expense && name.lowercased() != "unknown" {
                 Toggle(isOn: $rememberCategory) {
                     Text("Always use this category for “\(name)”").font(.footnote)
                 }
@@ -274,6 +308,40 @@ struct ExpenseEditView: View {
             }
         }
         .card(padding: 6)
+    }
+
+    /// "Split into monthly instalments" with a live preview.
+    private var instalmentCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Toggle(isOn: $splitOn.animation(.snappy)) {
+                Label("Split into monthly instalments", systemImage: "calendar.badge.clock")
+                    .font(.subheadline.weight(.medium))
+            }
+            .tint(Theme.emerald)
+            if splitOn {
+                Stepper(value: $splitMonths, in: Instalments.minMonths...Instalments.maxMonths) {
+                    Text("\(splitMonths) months").font(.subheadline.weight(.semibold)).monospacedDigit()
+                }
+                Text(splitPreview)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .card()
+    }
+
+    private var splitPreview: String {
+        guard let total = amount, total > 0 else { return "Enter an amount to see the instalments." }
+        let parts = Instalments.split(total: total, into: splitMonths, currency: currency)
+        let first = parts[0], last = parts[parts.count - 1]
+        let lastDate = Instalments.addMonths(splitMonths - 1, to: date)
+        let range = "\(date.formatted(.dateTime.day().month(.abbreviated))) → "
+            + lastDate.formatted(.dateTime.day().month(.abbreviated).year())
+        let amounts = abs(first - last) < 0.0000001
+            ? "\(splitMonths) × \(Formatters.money(first, currency))"
+            : "\(splitMonths - 1) × \(Formatters.money(first, currency)), last \(Formatters.money(last, currency))"
+        return "\(amounts) · same day each month, \(range). Only instalments up to today count towards budgets."
     }
 
     private func fieldRow<C: View>(symbol: String, color: Color, @ViewBuilder content: () -> C) -> some View {
@@ -405,7 +473,7 @@ struct ExpenseEditView: View {
             pasteError = "No amount was found in the copied text."
             return
         }
-        isIncome = parsed.isIncome
+        kind = parsed.isIncome ? .income : .expense
         var p = ExpensePrefill()
         p.amount = parsed.amount
         p.currency = parsed.currency
@@ -431,7 +499,7 @@ struct ExpenseEditView: View {
         categoryRaw = e.categoryRaw
         userPickedCategory = true
         date = e.date
-        isIncome = e.isIncome
+        kind = e.isTransfer ? .transfer : (e.isIncome ? .income : .expense)
         note = e.note ?? ""
         bank = e.bank ?? ""
         account = e.account ?? ""
@@ -448,7 +516,8 @@ struct ExpenseEditView: View {
         let name = merchant.trimmingCharacters(in: .whitespaces)
         let storedName = name.isEmpty ? "Unknown" : name
         let finalRaw = isIncome && !userPickedCategory ? ExpenseCategory.income.rawValue : categoryRaw
-        let shouldLearn = rememberCategory && !name.isEmpty && !isIncome && finalRaw != ExpenseCategory.other.rawValue
+        let shouldLearn = rememberCategory && !name.isEmpty && kind == .expense && finalRaw != ExpenseCategory.other.rawValue
+        let split = splitOn && canSplit
 
         if let e = expense {
             if shouldLearn && e.categoryRaw != finalRaw { Categorizer.learn(merchant: name, raw: finalRaw) }
@@ -458,13 +527,18 @@ struct ExpenseEditView: View {
             e.categoryRaw = finalRaw
             e.date = date
             e.isIncome = isIncome
+            e.isTransfer = kind == .transfer
             e.note = note.isEmpty ? nil : note
             e.bank = bankValue
             e.account = account.isEmpty ? nil : account
             e.photo = photo
             e.needsReview = false
-            try? context.save()
-            BudgetService.evaluate(after: e)
+            if split {
+                ExpenseStore.saveInstalments(e, months: splitMonths, isNew: false)
+            } else {
+                try? context.save()
+                BudgetService.evaluate(after: e)
+            }
         } else {
             let new = Expense(amount: value, currency: currency, merchant: storedName,
                               category: ExpenseCategory(rawValue: finalRaw) ?? .other, date: date, source: source,
@@ -472,13 +546,31 @@ struct ExpenseEditView: View {
                               bank: bankValue, rawText: rawText, note: note.isEmpty ? nil : note)
             new.categoryRaw = finalRaw
             new.photo = photo
-            let result = ExpenseStore.save(new)
-            NotificationService.confirm(result)
+            new.isTransfer = kind == .transfer
+            if split {
+                ExpenseStore.saveInstalments(new, months: splitMonths, isNew: true)
+            } else {
+                let result = ExpenseStore.save(new)
+                NotificationService.confirm(result)
+            }
             if shouldLearn && userPickedCategory { Categorizer.learn(merchant: name, raw: finalRaw) }
         }
         try? context.save()
         saved.toggle()
         dismiss()
+    }
+}
+
+/// Expense, income or a transfer between your own accounts.
+enum EntryKind: Hashable {
+    case expense, income, transfer
+
+    var newTitle: String {
+        switch self {
+        case .expense: return "New expense"
+        case .income: return "New income"
+        case .transfer: return "New transfer"
+        }
     }
 }
 

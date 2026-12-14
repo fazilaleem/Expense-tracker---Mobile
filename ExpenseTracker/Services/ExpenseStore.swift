@@ -101,10 +101,112 @@ enum ExpenseStore {
             try? context.save()
             return .merged(existing)
         }
+        // Money moved between your own accounts: both legs become an internal transfer.
+        if !expense.isTransfer, let leg = findTransferLeg(for: expense) {
+            for e in [expense, leg] {
+                e.isTransfer = true
+                e.categoryRaw = ExpenseCategory.transfer.rawValue
+            }
+        }
         context.insert(expense)
         try? context.save()
         BudgetService.evaluate(after: expense)
         return .logged(expense)
+    }
+
+    // MARK: Internal transfers
+
+    /// The other side of a transfer between your own accounts, recorded within 15 minutes.
+    private static func findTransferLeg(for e: Expense) -> Expense? {
+        let lower = e.date.addingTimeInterval(-TransferMatcher.window)
+        let upper = e.date.addingTimeInterval(TransferMatcher.window)
+        let descriptor = FetchDescriptor<Expense>(predicate: #Predicate {
+            $0.date >= lower && $0.date <= upper && $0.isTransfer == false
+        })
+        let me = TransferLeg(e)
+        return ((try? context.fetch(descriptor)) ?? [])
+            .filter { $0.id != e.id }
+            .sorted { abs($0.date.timeIntervalSince(e.date)) < abs($1.date.timeIntervalSince(e.date)) }
+            .first { TransferMatcher.isPair(me, TransferLeg($0)) }
+    }
+
+    /// Re-scan everything recorded so far and turn matching out/in pairs into transfers. Safe to run any time.
+    @discardableResult
+    static func fixTransfers() -> Int {
+        let all = (try? context.fetch(FetchDescriptor<Expense>(sortBy: [SortDescriptor(\.date)]))) ?? []
+        let pairs = TransferMatcher.findPairs(all.map { TransferLeg($0) })
+        for (i, j) in pairs {
+            for e in [all[i], all[j]] {
+                e.isTransfer = true
+                e.categoryRaw = ExpenseCategory.transfer.rawValue
+            }
+        }
+        if !pairs.isEmpty { try? context.save() }
+        return pairs.count
+    }
+
+    /// Runs `fixTransfers()` once after updating to the version that knows about transfers.
+    static func fixTransfersOnce() {
+        let key = "transferFixV1"
+        guard !UserDefaults.standard.bool(forKey: key) else { return }
+        fixTransfers()
+        UserDefaults.standard.set(true, forKey: key)
+    }
+
+    // MARK: Instalments
+
+    /// Splits `first` (a new entry, or an existing one already holding the edited values and the full amount)
+    /// into `months` monthly instalments: same day each month, equal parts, the last one absorbing rounding.
+    @discardableResult
+    static func saveInstalments(_ first: Expense, months: Int, isNew: Bool) -> [Expense] {
+        let n = Instalments.clampMonths(months)
+        let total = first.amount
+        let parts = Instalments.split(total: total, into: n, currency: first.currency)
+        let series = UUID()
+        let startDate = first.date
+        let baseNote = (first.note?.isEmpty == false) ? first.note! + " · " : ""
+        var made: [Expense] = []
+        for i in 0..<n {
+            let e: Expense
+            if i == 0 {
+                e = first
+                if isNew { context.insert(e) }
+            } else {
+                e = Expense(amount: 0, currency: first.currency, merchant: first.merchant, category: first.category,
+                            date: startDate, source: first.source, isIncome: first.isIncome,
+                            account: first.account, bank: first.bank)
+                e.categoryRaw = first.categoryRaw
+                e.isTransfer = first.isTransfer
+                context.insert(e)
+            }
+            e.amount = parts[i]
+            e.date = Instalments.addMonths(i, to: startDate)
+            e.note = baseNote + "Instalment \(i + 1)/\(n) of \(Formatters.money(total, first.currency))"
+            e.seriesID = series
+            e.seriesIndex = i + 1
+            e.seriesCount = n
+            e.needsReview = false
+            made.append(e)
+        }
+        try? context.save()
+        for e in made where e.date <= .now { BudgetService.evaluate(after: e) }
+        return made
+    }
+
+    /// Every instalment of a split, in order.
+    static func series(_ id: UUID) -> [Expense] {
+        ((try? context.fetch(FetchDescriptor<Expense>())) ?? [])
+            .filter { $0.seriesID == id }
+            .sorted { $0.seriesIndex < $1.seriesIndex }
+    }
+
+    /// Deletes every instalment of a split. Returns how many were removed.
+    @discardableResult
+    static func deleteSeries(_ id: UUID) -> Int {
+        let items = series(id)
+        items.forEach { context.delete($0) }
+        try? context.save()
+        return items.count
     }
 
     /// Same amount & currency & direction, from a *different* source or identical text, within 15 minutes.
@@ -151,7 +253,7 @@ enum ExpenseStore {
 
     static func spend(from start: Date, to end: Date) -> [String: Double] {
         let descriptor = FetchDescriptor<Expense>(predicate: #Predicate {
-            $0.date >= start && $0.date < end && $0.isIncome == false
+            $0.date >= start && $0.date < end && $0.isIncome == false && $0.isTransfer == false
         })
         let items = (try? context.fetch(descriptor)) ?? []
         return Dictionary(grouping: items, by: \.currency).mapValues { $0.reduce(0) { $0 + $1.amount } }
