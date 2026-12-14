@@ -1,5 +1,6 @@
 import SwiftUI
 import SwiftData
+import UniformTypeIdentifiers
 
 struct SettingsView: View {
     @Environment(\.modelContext) private var context
@@ -11,6 +12,8 @@ struct SettingsView: View {
     @AppStorage(SettingsKey.mergeDuplicates) private var mergeDuplicates = true
     @AppStorage(SettingsKey.ignoreIncome) private var ignoreIncome = false
     @State private var exportURL: URL?
+    @State private var showImporter = false
+    @State private var importMessage: String?
     @State private var showNewCategory = false
     @AppStorage(CategoryStore.key) private var customCategoriesData: Data = Data()
     private var customCategories: [CustomCategory] {
@@ -111,6 +114,10 @@ struct SettingsView: View {
                         }
                         .foregroundStyle(.primary)
                     }
+                    Button { showImporter = true } label: {
+                        row("Import transactions (CSV)", symbol: "square.and.arrow.down.fill", color: Color(light: 0x6366F1, dark: 0x818CF8))
+                    }
+                    .foregroundStyle(.primary)
                     Button {
                         Categorizer.clearLearnedRules()
                         learnedCount = 0
@@ -136,12 +143,44 @@ struct SettingsView: View {
             .navigationTitle("Settings")
             .onAppear { learnedCount = Categorizer.learnedRules().count }
             .sheet(isPresented: $showNewCategory) { NewCategoryView { _ in } }
+            .fileImporter(isPresented: $showImporter,
+                          allowedContentTypes: [.commaSeparatedText, .plainText, .text, .data]) { result in
+                importFile(result)
+            }
+            .alert("Import", isPresented: Binding(get: { importMessage != nil }, set: { if !$0 { importMessage = nil } })) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text(importMessage ?? "")
+            }
             .confirmationDialog("Delete all \(expenses.count) transactions?", isPresented: $confirmWipe, titleVisibility: .visible) {
                 Button("Delete everything", role: .destructive) {
                     for e in expenses { context.delete(e) }
                     try? context.save()
                 }
             }
+        }
+    }
+
+    /// Reads a CSV (this app's export, the web / Android app's export, or a spreadsheet) and adds what's new.
+    private func importFile(_ result: Result<URL, Error>) {
+        switch result {
+        case .failure(let error):
+            importMessage = error.localizedDescription
+        case .success(let url):
+            let scoped = url.startAccessingSecurityScopedResource()
+            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+            guard let data = try? Data(contentsOf: url),
+                  let text = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .isoLatin1) else {
+                importMessage = "Couldn't read that file."
+                return
+            }
+            let s = ExpenseStore.importCSV(text)
+            var msg = "Imported \(s.added) transaction\(s.added == 1 ? "" : "s"). \(s.skipped) already recorded."
+            if !s.errors.isEmpty {
+                msg += "\n\n\(s.errors.count) row\(s.errors.count == 1 ? "" : "s") couldn't be read:\n"
+                    + s.errors.prefix(5).joined(separator: "\n")
+            }
+            importMessage = msg
         }
     }
 

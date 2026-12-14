@@ -77,3 +77,37 @@ test('split is capped at 12 months and can be deleted as a set', () => {
   assert.equal(n, 12);
   assert.equal(post({ k: key, fn: 'api_deleteSeries', args: [first.series] }).result, 12);
 });
+
+test('import a CSV exported by the iPhone app; importing it again adds nothing', () => {
+  const csv = '\uFEFFDate,Merchant,Category,Amount,Currency,Type,Source,Bank,Account,Note,Raw Text\r\n' +
+    '2026-10-01T08:15:00Z,Talabat,Food & Dining,4.250,BHD,Expense,SMS,KFH,1234,,"BHD 4.250 debited, at TALABAT"\r\n' +
+    '2026-10-02T09:00:00Z,Salary,Income,"1,200.000",BHD,Income,Manual,NBB,,"Oct ""bonus"" incl.",\r\n' +
+    '2026-10-03T10:00:00Z,,Transfers,50.000,BHD,Transfer,Manual,KFH,,,\r\n' +
+    'not a date,X,Other,1,BHD,Expense,,,,,\r\n';
+  const r = post({ k: key, fn: 'api_import', args: [csv] }).result;
+  assert.equal(r.added, 3); assert.equal(r.skipped, 0); assert.equal(r.errorCount, 1);
+  const tx = post({ k: key, fn: 'api_getData', args: [] }).result.transactions;
+  const talabat = tx.find(t => t.merchant === 'Talabat');
+  assert.equal(Number(talabat.amount), 4.25); assert.equal(talabat.source, 'sms'); assert.equal(talabat.account, '1234');
+  assert.equal(talabat.raw, 'BHD 4.250 debited, at TALABAT');
+  const salary = tx.find(t => t.merchant === 'Salary');
+  assert.equal(salary.type, 'income'); assert.equal(Number(salary.amount), 1200); assert.equal(salary.note, 'Oct "bonus" incl.');
+  assert.ok(tx.some(t => t.type === 'transfer' && Number(t.amount) === 50 && t.merchant === 'Unknown'));
+  const again = post({ k: key, fn: 'api_import', args: [csv] }).result;
+  assert.equal(again.added, 0); assert.equal(again.skipped, 3);
+});
+
+test('export CSV round-trips through import without duplicates', () => {
+  const csv = post({ k: key, fn: 'api_exportCsv', args: [] }).result;
+  const lines = csv.trim().split('\r\n');
+  assert.equal(lines[0], 'Date,Merchant,Category,Amount,Currency,Type,Source,Bank,Account,Note,Raw Text,Series');
+  assert.ok(lines.some(l => l.includes(',Talabat,Food & Dining,4.250,BHD,Expense,SMS,KFH,1234,')));
+  const before = post({ k: key, fn: 'api_getData', args: [] }).result.transactions.length;
+  const r = post({ k: key, fn: 'api_import', args: [csv] }).result;
+  assert.equal(r.added, 0); assert.equal(r.skipped, before);
+});
+
+test('import rejects a file without Date and Amount columns', () => {
+  const r = post({ k: key, fn: 'api_import', args: ['foo,bar\n1,2\n'] }).result;
+  assert.equal(r.added, 0); assert.equal(r.errorCount, 1);
+});

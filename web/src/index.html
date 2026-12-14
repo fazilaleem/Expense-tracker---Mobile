@@ -635,6 +635,8 @@ function viewSettings() {
       <button class="btn d" onclick="delCategory('${esc(c.name)}')">Delete</button></div>`).join('') : '<div class="small muted">Built-in categories are always available. Add your own here.</div>'}</div>
   <div class="card"><h3>Data</h3><div class="small muted" style="margin-bottom:10px">Everything lives in your Google Sheet (tabs: Transactions, Budgets, Categories).</div>
     <button class="btn" onclick="exportCsv()">⬇️ Export CSV</button> <button class="btn" onclick="load()">↻ Refresh</button></div>
+  <div class="card"><h3>Import transactions</h3><div class="small muted" style="margin-bottom:10px">Add transactions from a CSV file, such as an <b>Export CSV</b> from the iPhone app or from here. Anything already recorded (same amount and currency within 2 minutes) is skipped, so importing the same file twice is safe.</div>
+    <input class="f" type="file" accept=".csv,text/csv,text/comma-separated-values,text/plain" onchange="importCsv(this)"></div>
   </div><div>
   <div class="card"><h3>iPhone Shortcut</h3>
     <div class="small muted">Action: <b>Get Contents of URL</b> · Method <b>POST</b> · Request Body <b>JSON</b></div>
@@ -647,10 +649,28 @@ function viewSettings() {
   </div></div>`;
 }
 async function setCurrency(c) { await call('api_setCurrency', c); S.data.currency = c; toast('Main currency: ' + c); render(); }
-function exportCsv() {
-  const cols = ['date', 'type', 'category', 'merchant', 'amount', 'currency', 'bank', 'account', 'source', 'note', 'raw'];
-  const csv = [cols.join(',')].concat(S.data.transactions.map(t => cols.map(c => `"${String(t[c] ?? '').replace(/"/g, '""')}"`).join(','))).join('\n');
-  const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv' })); a.download = 'pocket-pulse.csv'; a.click();
+async function exportCsv() {
+  try {
+    const csv = await call('api_exportCsv');
+    const name = 'pocket-pulse-' + new Date().toISOString().slice(0, 10) + '.csv';
+    if (window.PocketPulseAndroid && window.PocketPulseAndroid.saveFile) return window.PocketPulseAndroid.saveFile(name, csv);
+    const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv' })); a.download = name; a.click();
+  } catch (e) { toast('Export failed: ' + (e.message || e)); }
+}
+async function importCsv(input) {
+  const file = input.files && input.files[0];
+  if (!file) return;
+  try {
+    const text = await file.text();
+    toast('Importing…');
+    const r = await call('api_import', text);
+    let msg = `Imported ${r.added} · ${r.skipped} already there`;
+    if (r.errorCount) msg += ` · ${r.errorCount} rows unreadable`;
+    toast(msg);
+    if (r.errorCount) setTimeout(() => alert(msg + '\n\n' + r.errors.join('\n')), 300);
+    load(true);
+  } catch (e) { toast('Import failed: ' + (e.message || e)); }
+  input.value = '';
 }
 
 // ---------- Modals ----------

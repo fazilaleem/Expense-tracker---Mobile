@@ -137,7 +137,7 @@ function doPost(e) {
 /** Functions the web app may call through doPost. */
 var API_FUNCTIONS = ['api_getData', 'api_since', 'api_save', 'api_delete', 'api_parse', 'api_logSms', 'api_saveBudget',
   'api_deleteBudget', 'api_addCategory', 'api_deleteCategory', 'api_setCurrency', 'api_uploadPhoto',
-  'api_pinStatus', 'api_unlock', 'api_setPin', 'api_deleteSeries'];
+  'api_pinStatus', 'api_unlock', 'api_setPin', 'api_deleteSeries', 'api_import', 'api_exportCsv'];
 
 function json_(obj) {
   return ContentService.createTextOutput(JSON.stringify(obj)).setMimeType(ContentService.MimeType.JSON);
@@ -516,6 +516,132 @@ function api_deleteSeries(k, series) {
   readAll_('tx').filter(function (r) { return r.series === series; }).reverse().forEach(function (r) { sh.deleteRow(r._row); n++; });
   return n;
 }
+
+// ---------- Import / export (CSV shared with the iPhone app) ----------
+
+/** Columns written by both apps' Export CSV. */
+var CSV_COLS = ['Date', 'Merchant', 'Category', 'Amount', 'Currency', 'Type', 'Source', 'Bank', 'Account', 'Note', 'Raw Text', 'Series'];
+/** Header names accepted on import (lower-case, spaces/underscores removed) → field. Covers both apps and the Sheet. */
+var CSV_ALIASES = { date: 'date', datetime: 'date', time: 'date', when: 'date', amount: 'amount', value: 'amount',
+  currency: 'currency', cur: 'currency', type: 'type', direction: 'type', category: 'category', merchant: 'merchant',
+  payee: 'merchant', description: 'merchant', bank: 'bank', account: 'account', card: 'account', source: 'source',
+  note: 'note', notes: 'note', rawtext: 'raw', raw: 'raw', message: 'raw', sms: 'raw', series: 'series' };
+
+/** RFC 4180 CSV → array of rows (handles quotes, doubled quotes, commas and newlines inside quotes, CRLF, BOM). */
+function parseCsv_(text) {
+  var s = String(text || '').replace(/^\uFEFF/, ''), rows = [], row = [], f = '', q = false;
+  for (var i = 0; i < s.length; i++) {
+    var c = s[i];
+    if (q) {
+      if (c === '"') { if (s[i + 1] === '"') { f += '"'; i++; } else q = false; } else f += c;
+    } else if (c === '"') q = true;
+    else if (c === ',') { row.push(f); f = ''; }
+    else if (c === '\n' || c === '\r') {
+      if (c === '\r' && s[i + 1] === '\n') i++;
+      row.push(f); f = ''; rows.push(row); row = [];
+    } else f += c;
+  }
+  if (f !== '' || row.length) { row.push(f); rows.push(row); }
+  return rows.filter(function (r) { return r.some(function (x) { return String(x).trim() !== ''; }); });
+}
+
+function csvField_(v) {
+  var t = v === undefined || v === null ? '' : String(v);
+  return /[",\n\r]/.test(t) ? '"' + t.replace(/"/g, '""') + '"' : t;
+}
+
+/** ISO 8601, "2026-12-14 10:05", or day-first "14/12/2026 10:05". */
+function parseCsvDate_(v) {
+  var t = String(v || '').trim();
+  if (!t) return null;
+  var m = t.match(/^(\d{1,2})[\/.-](\d{1,2})[\/.-](\d{4})(?:[ T,]+(\d{1,2}):(\d{2})(?::(\d{2}))?)?$/);
+  if (m) return new Date(+m[3], +m[2] - 1, +m[1], +(m[4] || 12), +(m[5] || 0), +(m[6] || 0));
+  m = t.match(/^(\d{4})-(\d{2})-(\d{2})(?:[ ](\d{1,2}):(\d{2})(?::(\d{2}))?)?$/);
+  if (m) return new Date(+m[1], +m[2] - 1, +m[3], +(m[4] || 12), +(m[5] || 0), +(m[6] || 0));
+  var d = new Date(t);
+  return isNaN(d.getTime()) ? null : d;
+}
+
+function csvSource_(v) {
+  var t = String(v || '').toLowerCase();
+  if (/sms|message/.test(t)) return 'sms';
+  if (/wallet|apple pay/.test(t)) return 'wallet';
+  if (/notif/.test(t)) return 'notification';
+  if (/manual/.test(t)) return 'manual';
+  return 'import';
+}
+
+/** Turns CSV text into transaction entries. Returns { entries, errors }. */
+function csvToEntries_(text, defaultCurrency) {
+  var rows = parseCsv_(text);
+  if (rows.length < 2) return { entries: [], errors: ['The file has no transactions (a header row and at least one row are needed).'] };
+  var map = rows[0].map(function (h) { return CSV_ALIASES[String(h).toLowerCase().replace(/[\s_]/g, '')] || null; });
+  if (map.indexOf('date') < 0 || map.indexOf('amount') < 0) {
+    return { entries: [], errors: ['The header row needs at least a Date and an Amount column.'] };
+  }
+  var entries = [], errors = [];
+  for (var i = 1; i < rows.length; i++) {
+    var o = {};
+    map.forEach(function (f, j) { if (f && o[f] === undefined) o[f] = String(rows[i][j] === undefined ? '' : rows[i][j]).trim(); });
+    var date = parseCsvDate_(o.date);
+    var num = parseFloat(String(o.amount || '').replace(/[^0-9.\-]/g, ''));
+    if (!date || !(Math.abs(num) > 0)) { errors.push('Row ' + (i + 1) + ': no valid date or amount'); continue; }
+    var ty = String(o.type || '').toLowerCase();
+    var type = /transfer/.test(ty) ? 'transfer' : /income|credit|in$/.test(ty) ? 'income' : 'expense';
+    var cur = String(o.currency || defaultCurrency).toUpperCase().replace(/[^A-Z]/g, '').slice(0, 3) || defaultCurrency;
+    entries.push({
+      date: date.toISOString(), amount: Math.round(Math.abs(num) * 1000) / 1000, currency: cur, type: type,
+      category: o.category || (type === 'income' ? 'Income' : type === 'transfer' ? 'Transfers' : 'Other'),
+      merchant: o.merchant || 'Unknown', bank: o.bank || '', account: String(o.account || '').replace(/\D/g, '').slice(-4),
+      source: csvSource_(o.source), note: o.note || '', raw: o.raw || '', review: 0, photo: '', series: o.series || ''
+    });
+  }
+  return { entries: entries, errors: errors };
+}
+
+/** Already recorded: same currency and amount within 2 minutes (direction must match unless one side is a transfer). */
+function isSameTx_(a, b) {
+  return a.currency === b.currency && Math.abs(Number(a.amount) - Number(b.amount)) < 0.0005 &&
+    Math.abs(new Date(a.date) - new Date(b.date)) <= 2 * 60 * 1000 &&
+    (a.type === b.type || a.type === 'transfer' || b.type === 'transfer');
+}
+
+/** Imports a CSV exported by the iPhone app, this web app or a spreadsheet. Entries already present are skipped. */
+function api_import(k, text) {
+  checkKey_(k);
+  var parsed = csvToEntries_(text, currency_());
+  var lock = LockService.getScriptLock();
+  lock.waitLock(20000);
+  try {
+    var existing = readAll_('tx'), now = new Date().toISOString(), add = [], skipped = 0;
+    parsed.entries.forEach(function (e) {
+      var dup = existing.some(function (x) { return isSameTx_(x, e); }) || add.some(function (x) { return isSameTx_(x, e); });
+      if (dup) { skipped++; return; }
+      e.id = Utilities.getUuid(); e.created = now;
+      add.push(e);
+    });
+    if (add.length) {
+      var sh = sheet_('tx');
+      sh.getRange(sh.getLastRow() + 1, 1, add.length, SHEETS.tx.cols.length).setValues(add.map(function (e) { return rowOf_('tx', e); }));
+    }
+    return { added: add.length, skipped: skipped, errors: parsed.errors.slice(0, 5), errorCount: parsed.errors.length };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+/** Every transaction as CSV, in the format the iPhone app imports. */
+function exportCsv_() {
+  var rows = readAll_('tx').sort(function (a, b) { return new Date(a.date) - new Date(b.date); });
+  var label = { sms: 'SMS', wallet: 'Apple Wallet', manual: 'Manual', notification: 'Notification' };
+  return [CSV_COLS.join(',')].concat(rows.map(function (t) {
+    var type = t.type === 'income' ? 'Income' : t.type === 'transfer' ? 'Transfer' : 'Expense';
+    return [new Date(t.date).toISOString(), t.merchant, t.category, Number(t.amount).toFixed(decimals_(t.currency)), t.currency,
+      type, label[t.source] || t.source || '', t.bank, t.account, t.note, t.raw, t.series].map(csvField_).join(',');
+  })).join('\r\n') + '\r\n';
+}
+
+function api_exportCsv(k) { checkKey_(k); return exportCsv_(); }
 
 function api_delete(k, id) {
   checkKey_(k);

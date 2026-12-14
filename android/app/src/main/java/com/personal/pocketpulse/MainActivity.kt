@@ -31,6 +31,29 @@ class MainActivity : Activity() {
     private lateinit var prefs: Prefs
     private var web: WebView? = null
     private var fileCallback: ValueCallback<Array<Uri>>? = null
+    /** CSV text waiting for the user to pick where to save it (Export CSV). */
+    private var pendingSave: String? = null
+
+    /** Lets the web app save files: Android's WebView can't download the blob links browsers use. */
+    inner class Bridge {
+        @JavascriptInterface
+        fun saveFile(name: String, content: String) {
+            runOnUiThread {
+                pendingSave = content
+                val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+                    addCategory(Intent.CATEGORY_OPENABLE)
+                    type = "text/csv"
+                    putExtra(Intent.EXTRA_TITLE, name)
+                }
+                try {
+                    startActivityForResult(intent, 43)
+                } catch (e: Exception) {
+                    pendingSave = null
+                    Toast.makeText(this@MainActivity, "Can't save files on this device", Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+    }
 
     private val dark get() = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
     private val bg get() = if (dark) Color.parseColor("#090D0B") else Color.parseColor("#EEF2EF")
@@ -163,6 +186,7 @@ class MainActivity : Activity() {
             settings.useWideViewPort = true
             settings.mediaPlaybackRequiresUserGesture = true
             CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+            addJavascriptInterface(Bridge(), "PocketPulseAndroid")
 
             webViewClient = object : WebViewClient() {
                 override fun shouldOverrideUrlLoading(v: WebView, req: WebResourceRequest): Boolean {
@@ -186,12 +210,20 @@ class MainActivity : Activity() {
                 }
             }
             webChromeClient = object : WebChromeClient() {
-                // Photo attachments: <input type=file accept=image/*>
+                // Photo attachments (accept=image/*) and CSV imports.
                 override fun onShowFileChooser(v: WebView, cb: ValueCallback<Array<Uri>>, params: FileChooserParams): Boolean {
                     fileCallback?.onReceiveValue(null)
                     fileCallback = cb
+                    val wantsCsv = params.acceptTypes.any { it.contains("csv") || it == "text/plain" }
+                    // ".csv" isn't a MIME type, so the default picker would grey every file out: ask for any file instead.
+                    val intent = if (wantsCsv) Intent(Intent.ACTION_GET_CONTENT).apply {
+                        addCategory(Intent.CATEGORY_OPENABLE)
+                        type = "*/*"
+                        putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("text/csv", "text/comma-separated-values", "text/plain",
+                            "application/csv", "application/vnd.ms-excel", "application/octet-stream"))
+                    } else params.createIntent()
                     return try {
-                        startActivityForResult(params.createIntent(), 42); true
+                        startActivityForResult(intent, 42); true
                     } catch (e: Exception) {
                         fileCallback = null; false
                     }
@@ -209,6 +241,17 @@ class MainActivity : Activity() {
         if (requestCode == 42) {
             fileCallback?.onReceiveValue(WebChromeClient.FileChooserParams.parseResult(resultCode, data))
             fileCallback = null
+        }
+        if (requestCode == 43) {
+            val content = pendingSave
+            pendingSave = null
+            val uri = data?.data
+            if (resultCode == RESULT_OK && uri != null && content != null) {
+                val ok = runCatching {
+                    contentResolver.openOutputStream(uri)?.use { it.write(content.toByteArray(Charsets.UTF_8)) } != null
+                }.getOrDefault(false)
+                Toast.makeText(this, if (ok) "CSV saved" else "Couldn't save the file", Toast.LENGTH_SHORT).show()
+            }
         }
     }
 
