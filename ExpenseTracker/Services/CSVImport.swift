@@ -189,6 +189,8 @@ extension ExpenseStore {
             for (i, e) in items.enumerated() { e.seriesIndex = i + 1; e.seriesCount = items.count }
         }
         try? context.save()
+        // Imported money moves between your own accounts become transfers, as if recorded here.
+        if summary.added > 0 { fixTransfers() }
         return summary
     }
 }
