@@ -360,7 +360,8 @@ function ring(ratio, color, size) {
 // ---------- rows ----------
 function txRow(t) {
   const c = cat(t.category);
-  const sub = [fmtTime(t.d), t.bank, t.type === 'transfer' ? 'internal transfer' : ''].filter(Boolean).join(' · ');
+  const inst = instInfo(t);
+  const sub = [fmtTime(t.d), t.bank, t.type === 'transfer' ? 'internal transfer' : '', inst ? `instalment ${inst.i}/${inst.n}` : ''].filter(Boolean).join(' · ');
   return `<div class="row" onclick="editTx('${t.id}')">${icoHTML(c)}<div class="main"><div class="t">${esc(c.name)}${Number(t.review) ? ' <span class="warn">●</span>' : ''}</div>
     <div class="s">${esc(sub)}</div></div><div class="amt ${t.type === 'income' ? 'pos' : ''}" ${t.type === 'transfer' ? 'style="color:var(--muted)" title="Internal transfer – not counted"' : ''}>${t.type === 'income' ? '+' : t.type === 'transfer' ? '⇄ ' : '−'}${esc(money(t.amount, t.currency))}</div></div>`;
 }
@@ -680,13 +681,14 @@ function drawEdit() {
     <div class="seg" style="margin-top:14px">${['expense', 'income', 'transfer'].map(x => `<button class="${F.type === x ? 'on' : ''}" onclick="F.type='${x}';${x === 'transfer' ? "F.category='Transfers';" : ''}drawEdit()">${{ expense: 'Expense', income: 'Income', transfer: 'Transfer' }[x]}</button>`).join('')}</div>
     ${F.type === 'transfer' ? '<div class="tiny muted" style="margin-top:6px;text-align:center">Money moved between your own accounts – not counted as income or expense.</div>' : ''}
     <div class="amount"><select class="f" style="width:auto" onchange="F.currency=this.value">${['BHD', 'KWD', 'SAR', 'AED', 'QAR', 'OMR', 'USD', 'EUR', 'GBP', 'INR'].map(c => `<option ${F.currency === c ? 'selected' : ''}>${c}</option>`).join('')}</select>
-      <input id="amt" inputmode="decimal" placeholder="0" value="${F.amount}" oninput="F.amount=this.value" class="${F.type === 'income' ? 'pos' : ''}"></div>
+      <input id="amt" inputmode="decimal" placeholder="0" value="${F.amount}" oninput="F.amount=this.value" onchange="if(Number(F.splitMonths)>=2)drawEdit()" class="${F.type === 'income' ? 'pos' : ''}"></div>
     <label class="l">Category</label><div class="catgrid">${cats.map(c => `<button class="cat ${F.category === c.name ? 'on' : ''}" onclick="F.category='${esc(c.name)}';drawEdit()">${icoHTML(c)}${esc(c.short)}</button>`).join('')}
       <button class="cat" onclick="newCategory(true)"><div class="ico" style="border:1.5px dashed var(--em2);color:var(--em)">＋</div>New</button></div>
     <label class="l">Merchant (optional)</label><input class="f" value="${esc(F.merchant)}" oninput="F.merchant=this.value">
     <div class="grid2"><div><label class="l">Bank / account</label><input class="f" value="${esc(F.bank)}" oninput="F.bank=this.value"></div>
       <div><label class="l">Card last 4</label><input class="f" inputmode="numeric" maxlength="4" value="${esc(F.account)}" oninput="F.account=this.value"></div></div>
-    <label class="l">Date & time</label><input class="f" type="datetime-local" value="${F.date}" onchange="F.date=this.value">
+    <label class="l">Date & time</label><input class="f" type="datetime-local" value="${F.date}" onchange="F.date=this.value;drawEdit()">
+    ${splitBlock()}
     <label class="l">Note</label><textarea class="f" rows="2" oninput="F.note=this.value">${esc(F.note)}</textarea>
     <label class="l">Attachment</label>${F.photo ? `<div style="display:flex;gap:10px;align-items:center"><a class="btn" href="${esc(F.photo)}" target="_blank">📎 View photo</a><button class="btn d" onclick="F.photo='';drawEdit()">Remove</button></div>`
       : `<input class="f" type="file" accept="image/*" onchange="uploadPhoto(this.files[0])">`}
@@ -705,9 +707,40 @@ async function saveTx() {
   const btn = document.getElementById('saveBtn'); btn.disabled = true; btn.textContent = 'Saving…';
   try {
     const e = Object.assign({}, F, { date: new Date(F.date).toISOString(), rememberCategory: F.remember });
-    await call('api_save', e); closeModal(); toast(F.id ? 'Saved' : 'Recorded'); await load(true);
+    await call('api_save', e); closeModal(); toast(Number(F.splitMonths) >= 2 ? `Split into ${F.splitMonths} monthly instalments` : F.id ? 'Saved' : 'Recorded'); await load(true);
   } catch (err) { btn.disabled = false; btn.textContent = 'Save'; toast(err.message || 'Could not save'); }
 }
+// ---------- Instalments ----------
+function instInfo(t) { const m = /Instalment (\d+)\/(\d+)/.exec((t && t.note) || ''); return m ? { i: +m[1], n: +m[2] } : null; }
+function addMonthsSameDay(d, i) { const last = new Date(d.getFullYear(), d.getMonth() + i + 1, 0).getDate();
+  return new Date(d.getFullYear(), d.getMonth() + i, Math.min(d.getDate(), last), d.getHours(), d.getMinutes()); }
+function splitParts(total, n, cur) { const f = Math.pow(10, dec(cur)), per = Math.floor(Math.round(total * f) / n) / f;
+  return Array.from({ length: n }, (_, i) => i < n - 1 ? per : Math.round((total - per * (n - 1)) * f) / f); }
+function ordinal(d) { const s = (d % 100 >= 11 && d % 100 <= 13) ? 'th' : ({ 1: 'st', 2: 'nd', 3: 'rd' }[d % 10] || 'th'); return d + s; }
+function splitBlock() {
+  if (F.type === 'transfer') return '';
+  const info = instInfo(F);
+  if (F.series && info) return `<div class="tile" style="margin-top:14px;display:flex;justify-content:space-between;align-items:center;gap:10px">
+      <div><span>Instalment</span><b>${info.i} of ${info.n}</b></div><button class="btn d" onclick="delSeries()">Delete all ${info.n}</button></div>`;
+  const n = Number(F.splitMonths || 0), amt = Number(F.amount) || 0;
+  let preview = '';
+  if (n >= 2 && amt > 0) {
+    const parts = splitParts(amt, n, F.currency), start = new Date(F.date), end = addMonthsSameDay(start, n - 1);
+    const same = parts.every(p => p === parts[0]);
+    preview = `<div class="tiny muted" style="margin-top:6px">${n} × ${esc(money(parts[0], F.currency))}${same ? '' : ` (last ${esc(money(parts[n - 1], F.currency))})`}
+      on the ${ordinal(start.getDate())} of each month,
+      ${start.toLocaleDateString('en-GB', { month: 'short', year: 'numeric' })} – ${end.toLocaleDateString('en-GB', { month: 'short', year: 'numeric' })}</div>`;
+  }
+  return `<label class="l">Split into monthly instalments</label>
+    <select class="f" onchange="F.splitMonths=+this.value;drawEdit()"><option value="0">No split</option>
+    ${Array.from({ length: 11 }, (_, i) => i + 2).map(m => `<option value="${m}" ${n === m ? 'selected' : ''}>${m} months</option>`).join('')}</select>${preview}`;
+}
+async function delSeries() {
+  const info = instInfo(F);
+  if (!confirm(`Delete all ${info ? info.n : ''} instalments of this split?`)) return;
+  const n = await call('api_deleteSeries', F.series); closeModal(); toast(n + ' instalments deleted'); load(true);
+}
+
 async function delTx() { if (!confirm('Delete this transaction?')) return; await call('api_delete', F.id); closeModal(); toast('Deleted'); load(true); }
 
 function pasteSms(intoForm) {

@@ -8,7 +8,7 @@
 
 var SHEETS = {
   tx: { name: 'Transactions', cols: ['id', 'date', 'amount', 'currency', 'type', 'category', 'merchant', 'bank', 'account',
-    'source', 'note', 'raw', 'review', 'created', 'photo'] },
+    'source', 'note', 'raw', 'review', 'created', 'photo', 'series'] },
   budgets: { name: 'Budgets', cols: ['id', 'category', 'period', 'limit', 'currency', 'start', 'end', 'warnAt', 'created'] },
   categories: { name: 'Categories', cols: ['name', 'icon', 'color'] },
   rules: { name: 'Rules', cols: ['merchant', 'category'] },
@@ -137,7 +137,7 @@ function doPost(e) {
 /** Functions the web app may call through doPost. */
 var API_FUNCTIONS = ['api_getData', 'api_since', 'api_save', 'api_delete', 'api_parse', 'api_logSms', 'api_saveBudget',
   'api_deleteBudget', 'api_addCategory', 'api_deleteCategory', 'api_setCurrency', 'api_uploadPhoto',
-  'api_pinStatus', 'api_unlock', 'api_setPin'];
+  'api_pinStatus', 'api_unlock', 'api_setPin', 'api_deleteSeries'];
 
 function json_(obj) {
   return ContentService.createTextOutput(JSON.stringify(obj)).setMimeType(ContentService.MimeType.JSON);
@@ -149,6 +149,9 @@ function sheet_(k) {
   var ss = SpreadsheetApp.getActive();
   var sh = ss.getSheetByName(SHEETS[k].name);
   if (!sh) { setup(); sh = ss.getSheetByName(SHEETS[k].name); }
+  // Add header cells for columns introduced by newer versions (e.g. "series").
+  var cols = SHEETS[k].cols, head = sh.getRange(1, 1, 1, cols.length).getValues()[0];
+  if (head[cols.length - 1] !== cols[cols.length - 1]) sh.getRange(1, 1, 1, cols.length).setValues([cols]);
   return sh;
 }
 
@@ -374,8 +377,9 @@ function checkBudgets_(entry) {
     var spent = txs.filter(function (t) {
       var d = new Date(t.date);
       return t.type === 'expense' && t.currency === entry.currency && d >= iv.start && d < iv.end &&
-        (!b.category || t.category === b.category);
-    }).reduce(function (a, t) { return a + Number(t.amount); }, 0) + Number(entry.amount);
+        (!b.category || t.category === b.category) && String(t.id) !== String(entry.id);
+    }).reduce(function (a, t) { return a + Number(t.amount); }, 0) +
+      (new Date(entry.date || Date.now()) >= iv.start && new Date(entry.date || Date.now()) < iv.end ? Number(entry.amount) : 0);
     var ratio = spent / Number(b.limit || 1);
     var warn = Number(b.warnAt || 0.8);
     var key = 'alert-' + b.id + '-' + iv.start.getTime();
@@ -430,6 +434,12 @@ function api_save(k, e) {
     source: e.source || 'manual', note: e.note || '', raw: e.raw || '', review: 0, photo: e.photo || ''
   };
   if (e.rememberCategory) learn_(entry.merchant, entry.category);
+  var months = Math.min(12, Math.max(0, parseInt(e.splitMonths, 10) || 0));
+  if (months >= 2) return saveInstallments_(entry, months);
+  if (entry.id) {
+    var existing = findRow_('tx', entry.id);
+    if (existing) entry.series = existing.series || '';
+  }
   if (entry.id) {
     var row = findRow_('tx', entry.id);
     if (!row) throw new Error('Entry not found.');
@@ -438,6 +448,73 @@ function api_save(k, e) {
     return entry;
   }
   return record_(entry).entry;
+}
+
+// ---------- Instalments ----------
+
+function decimals_(cur) { return (cur === 'BHD' || cur === 'KWD' || cur === 'OMR') ? 3 : (cur === 'JPY' ? 0 : 2); }
+
+/** Equal parts rounded to the currency's decimals; the last part absorbs the rounding so the sum is exact. */
+function splitAmounts_(total, n, cur) {
+  var f = Math.pow(10, decimals_(cur));
+  var per = Math.floor(Math.round(total * f) / n) / f;
+  var parts = [];
+  for (var i = 0; i < n - 1; i++) parts.push(per);
+  parts.push(Math.round((total - per * (n - 1)) * f) / f);
+  return parts;
+}
+
+/** Same day of the month, i months later (31 Jan + 1 → 28/29 Feb). */
+function addMonthsSameDay_(iso, i) {
+  var d = new Date(iso), y = d.getFullYear(), m = d.getMonth() + i;
+  var last = new Date(y, m + 1, 0).getDate();
+  return new Date(y, m, Math.min(d.getDate(), last), d.getHours(), d.getMinutes(), d.getSeconds()).toISOString();
+}
+
+/** Splits one entry (new, or an existing row) into `months` monthly instalments. */
+function saveInstallments_(entry, months) {
+  var lock = LockService.getScriptLock();
+  lock.waitLock(20000);
+  try {
+    var total = entry.amount, parts = splitAmounts_(total, months, entry.currency);
+    var series = Utilities.getUuid(), now = new Date(), sh = sheet_('tx'), first = null;
+    var baseNote = entry.note ? entry.note + ' · ' : '';
+    var existing = entry.id ? findRow_('tx', entry.id) : null;
+    if (entry.id && !existing) throw new Error('Entry not found.');
+    for (var i = 0; i < months; i++) {
+      var inst = {};
+      Object.keys(entry).forEach(function (c) { inst[c] = entry[c]; });
+      inst.amount = parts[i];
+      inst.date = addMonthsSameDay_(entry.date, i);
+      inst.note = baseNote + 'Instalment ' + (i + 1) + '/' + months + ' of ' + fmt_(total, entry.currency);
+      inst.series = series;
+      if (i === 0 && existing) {
+        inst.id = existing.id; inst.created = existing.created;
+        sh.getRange(existing._row, 1, 1, SHEETS.tx.cols.length).setValues([rowOf_('tx', inst)]);
+      } else {
+        inst.id = Utilities.getUuid(); inst.created = now.toISOString();
+        if (i > 0) { inst.raw = ''; inst.photo = i === 0 ? inst.photo : ''; }
+        sh.appendRow(rowOf_('tx', inst));
+      }
+      if (new Date(inst.date) <= now) checkBudgets_(inst);
+      if (i === 0) first = inst;
+    }
+    pushAlert_('tx', (entry.type === 'income' ? '+' : '−') + fmt_(total, entry.currency) + ' · ' + entry.category,
+      'Split into ' + months + ' monthly instalments of ' + fmt_(parts[0], entry.currency), first.id);
+    first.instalments = months;
+    return first;
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+/** Deletes every instalment of a split. */
+function api_deleteSeries(k, series) {
+  checkKey_(k);
+  if (!series) return 0;
+  var sh = sheet_('tx'), n = 0;
+  readAll_('tx').filter(function (r) { return r.series === series; }).reverse().forEach(function (r) { sh.deleteRow(r._row); n++; });
+  return n;
 }
 
 function api_delete(k, id) {

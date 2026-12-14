@@ -54,3 +54,26 @@ test('same-amount expense and income at the same bank are not a transfer', () =>
   const r = post({ k: key, text: 'BHD 7.000 refund credited to your account XXXX1111', bank: 'KFH' });
   assert.equal(r.entry.type, 'income');
 });
+
+test('split into instalments: equal parts, same day each month, exact total', () => {
+  const first = post({ k: key, fn: 'api_save', args: [{ amount: 100, currency: 'BHD', type: 'expense', category: 'Shopping',
+    merchant: 'Sharaf DG', date: '2026-01-31T10:00:00.000Z', splitMonths: 3 }] }).result;
+  const all = post({ k: key, fn: 'api_getData', args: [] }).result.transactions.filter(t => t.series === first.series);
+  assert.equal(all.length, 3);
+  const amounts = all.map(t => Number(t.amount));
+  assert.deepEqual(amounts, [33.333, 33.333, 33.334]);
+  assert.ok(Math.abs(amounts.reduce((a, b) => a + b, 0) - 100) < 1e-9);
+  const days = all.map(t => new Date(t.date));
+  assert.deepEqual(days.map(d => d.getMonth()), [0, 1, 2]);          // Jan, Feb, Mar
+  assert.equal(days[1].getDate(), new Date(2026, 2, 0).getDate());   // 31 Jan → last day of Feb
+  assert.equal(days[2].getDate(), 31);
+  assert.match(all[1].note, /Instalment 2\/3 of BHD 100\.000/);
+});
+
+test('split is capped at 12 months and can be deleted as a set', () => {
+  const first = post({ k: key, fn: 'api_save', args: [{ amount: 120, currency: 'BHD', type: 'income', category: 'Income',
+    date: '2026-12-14T09:00:00.000Z', splitMonths: 24 }] }).result;
+  const n = post({ k: key, fn: 'api_getData', args: [] }).result.transactions.filter(t => t.series === first.series).length;
+  assert.equal(n, 12);
+  assert.equal(post({ k: key, fn: 'api_deleteSeries', args: [first.series] }).result, 12);
+});
