@@ -55,17 +55,43 @@ final class CardCycleTests: XCTestCase {
         ]
         let list = ledger(items, now: d(2026, 12, 24)).statements()
         let closed = list[1]
-        XCTAssertEqual(closed.purchases, 30, accuracy: 1e-9)
+        XCTAssertEqual(closed.purchases, 31.88, accuracy: 1e-9)    // 30 and USD 5 at 0.376
         XCTAssertEqual(closed.refunds, 4, accuracy: 1e-9)
-        XCTAssertEqual(closed.spent, 26, accuracy: 1e-9)
+        XCTAssertEqual(closed.spent, 27.88, accuracy: 1e-9)
         XCTAssertEqual(closed.paid, 12, accuracy: 1e-9)
-        XCTAssertEqual(closed.remaining, 14, accuracy: 1e-9)
-        XCTAssertEqual(closed.otherCurrencies, ["USD": 5])
+        XCTAssertEqual(closed.remaining, 15.88, accuracy: 1e-9)
+        XCTAssertEqual(closed.usd, 5, accuracy: 1e-9)
+        XCTAssertTrue(closed.otherCurrencies.isEmpty)
         XCTAssertEqual(closed.items.count, 5)      // the payment is listed in the cycle it pays
         XCTAssertEqual(closed.state, .partlyPaid)
         XCTAssertEqual(list[0].spent, 99, accuracy: 1e-9)
         XCTAssertEqual(list[0].paid, 0, accuracy: 1e-9)
         XCTAssertEqual(list[0].state, .open)
+    }
+
+    func testUSDIsPartOfTheAmountToPay() {
+        let items = [
+            tx(20, d(2026, 12, 1), currency: "USD", category: .subscriptions),
+            tx(5, d(2026, 12, 2), income: true, currency: "USD", category: .subscriptions),
+            tx(10, d(2026, 12, 3)),
+            tx(7, d(2026, 12, 4), currency: "EUR"),
+        ]
+        func closed(_ rate: Double, _ extra: [Expense] = []) -> CardLedger {
+            CardLedger(all: items + extra, matcher: matcher(items), cycle: cycle, currency: "BHD", usdRate: rate, now: d(2026, 12, 24))
+        }
+        let s = closed(0.376).statements()[1]
+        XCTAssertEqual(s.purchases, 17.52, accuracy: 1e-9)
+        XCTAssertEqual(s.refunds, 1.88, accuracy: 1e-9)
+        XCTAssertEqual(s.remaining, 15.64, accuracy: 1e-9)
+        XCTAssertEqual(s.usdConverted, 5.64, accuracy: 1e-9)
+        XCTAssertEqual(s.otherCurrencies, ["EUR": 7])                 // no rate, so listed apart
+        XCTAssertEqual(s.byCategory.reduce(0) { $0 + $1.amount }, s.spent, accuracy: 1e-9)
+        XCTAssertEqual(closed(0.376).runningSpend(s).last!.total, s.spent, accuracy: 1e-9)
+        XCTAssertEqual(closed(0.4).statements()[1].remaining, 16, accuracy: 1e-9)
+        // Paying it off leaves nothing due but the same spending.
+        let paid = closed(0.376, [tx(15.64, d(2026, 12, 20), income: true, role: .payment)]).statements()[1]
+        XCTAssertEqual(paid.state, .paid)
+        XCTAssertEqual(paid.spent, 15.64, accuracy: 1e-9)
     }
 
     func testChosenCycleWins() {

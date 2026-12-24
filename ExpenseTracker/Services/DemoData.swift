@@ -54,6 +54,9 @@ enum DemoData {
                                date: cal.date(byAdding: .day, value: -daysAgo, to: now)!, source: .sms,
                                isIncome: refund, account: "0000", bank: CardDefaults.label))
         }
+        ctx.insert(Expense(amount: 20, currency: "USD", merchant: "Cloudflare", category: .subscriptions,
+                           date: cal.date(byAdding: .day, value: -31, to: now)!, source: .sms,
+                           account: "0000", bank: CardDefaults.label))
         // A part payment of the closed cycle, and a purchase being paid in instalments with charges.
         let cycle = AppSettings.cardCycle
         let open = cycle.interval(containing: now)

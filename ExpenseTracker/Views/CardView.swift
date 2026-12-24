@@ -11,6 +11,7 @@ struct CardView: View {
     @AppStorage(SettingsKey.cardLast4) private var last4 = ""
     @AppStorage(SettingsKey.cardStartDay) private var startDay = CardDefaults.startDay
     @AppStorage(SettingsKey.cardDueDay) private var dueDay = CardDefaults.dueDay
+    @AppStorage(SettingsKey.cardUSDRate) private var usdRate = CardDefaults.usdRate
 
     private enum Sheet: String, Identifiable {
         case payment, purchase, refund
@@ -29,7 +30,8 @@ struct CardView: View {
 
     private func makeLedger() -> CardLedger {
         CardLedger(all: all, matcher: CardMatcher(label: label, last4: last4, expenses: all),
-                   cycle: CardCycle(startDay: startDay, dueDay: dueDay), currency: currency)
+                   cycle: CardCycle(startDay: startDay, dueDay: dueDay), currency: currency,
+                   usdRate: usdRate > 0 ? usdRate : CardDefaults.usdRate)
     }
 
     var body: some View {
@@ -93,6 +95,7 @@ struct CardView: View {
                 case "payment": sheet = .payment
                 case "split": sheet = .purchase
                 case "cycle": showDemoCycle = true
+                case "settings": showSettings = true
                 default: break
                 }
             }
@@ -301,9 +304,10 @@ struct CardView: View {
     // MARK: Instalments and cycles
 
     private func plansCard(_ plans: [CardPlan]) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            SectionTitle(title: "Instalments",
-                         trailing: "\(Formatters.money(plans.filter { $0.currency == currency }.reduce(0) { $0 + $1.remaining }, currency)) to come")
+        let toCome = plans.compactMap { CardRate.convert($0.remaining, from: $0.currency, to: currency, usdRate: usdRate) }
+            .reduce(0, +)
+        return VStack(alignment: .leading, spacing: 4) {
+            SectionTitle(title: "Instalments", trailing: "\(Formatters.money(toCome, currency)) to come")
                 .padding(.bottom, 6)
             ForEach(plans) { p in
                 NavigationLink { CardPlanView(id: p.id) } label: {
@@ -386,16 +390,19 @@ enum CardText {
         }
     }
 
-    /// Foreign-currency purchases aren't in the totals: only the bank knows its rate.
+    static func rate(_ r: Double) -> String { r.formatted(.number.precision(.fractionLength(0...6))) }
+
+    /// How foreign-currency purchases are counted.
     static func other(_ s: CardStatement) -> String? {
-        let left = s.otherCurrencies.filter { abs($0.value) > 0.0005 }.sorted { $0.key < $1.key }
-        guard !left.isEmpty else { return nil }
-        var text = "Plus " + left.map { Formatters.money($0.value, $0.key) }.joined(separator: " and ") + ", not in the totals"
-        if s.mainCurrency == "BHD", let usd = s.otherCurrencies["USD"], usd > 0 {
-            // The dinar is pegged at 0.376 to the dollar.
-            text += ". USD is about \(Formatters.money(usd * 0.376, "BHD")) before bank fees"
+        var parts: [String] = []
+        if abs(s.usd) > 0.0005 {
+            parts.append("Includes \(Formatters.money(s.usd, "USD")) as about \(Formatters.money(s.usdConverted, s.mainCurrency)) (1 USD = \(rate(s.usdRate))).")
         }
-        return text + "."
+        let left = s.otherCurrencies.filter { abs($0.value) > 0.0005 }.sorted { $0.key < $1.key }
+        if !left.isEmpty {
+            parts.append("Plus " + left.map { Formatters.money($0.value, $0.key) }.joined(separator: " and ") + ", not in the totals.")
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: " ")
     }
 }
 
@@ -464,7 +471,7 @@ struct CardCycleView: View {
                 if shown.isEmpty { Text("Nothing recorded.").foregroundStyle(.secondary) }
                 ForEach(shown) { e in
                     NavigationLink { ExpenseEditView(expense: e) } label: {
-                        DatedExpenseRow(expense: e, tag: CardMatcher.role(e).label)
+                        DatedExpenseRow(expense: e, tag: tag(e, s))
                     }
                 }
             }
@@ -475,6 +482,13 @@ struct CardCycleView: View {
         .navigationTitle(s.label)
         .navigationBarTitleDisplayMode(.inline)
         .sheet(isPresented: $addingPayment) { CardPaymentView(cycle: s.id) }
+    }
+
+    /// "Purchase", or "Purchase ≈ BHD 7.520" when it was made in another currency.
+    private func tag(_ e: Expense, _ s: CardStatement) -> String {
+        let role = CardMatcher.role(e).label
+        guard e.currency != currency, let amount = s.converted(e) else { return role }
+        return "\(role) ≈ \(Formatters.money(amount, currency))"
     }
 }
 
@@ -646,6 +660,8 @@ struct CardSettingsView: View {
     @AppStorage(SettingsKey.cardStartDay) private var startDay = CardDefaults.startDay
     @AppStorage(SettingsKey.cardDueDay) private var dueDay = CardDefaults.dueDay
     @AppStorage(SettingsKey.cardReminders) private var reminders = true
+    @AppStorage(SettingsKey.cardUSDRate) private var usdRate = CardDefaults.usdRate
+    @AppStorage(SettingsKey.defaultCurrency) private var currency = AppSettings.defaultCurrency
 
     var body: some View {
         Form {
@@ -673,12 +689,30 @@ struct CardSettingsView: View {
                 Text("The payment is due in the month after the cycle closes. Reminders come at 9 AM, 3 days before and on the day, while anything is left to pay.")
             }
             .listRowBackground(Theme.card)
+            if currency == "BHD" {
+                Section {
+                    HStack {
+                        Text("1 USD in BHD")
+                        Spacer()
+                        TextField("0.376", value: $usdRate, format: .number.precision(.fractionLength(0...6)))
+                            .keyboardType(.decimalPad)
+                            .multilineTextAlignment(.trailing)
+                            .frame(width: 120)
+                    }
+                } header: {
+                    Text("USD purchases")
+                } footer: {
+                    Text("Used to add USD purchases to the amount to pay. 0.376 is the official rate. If your bank adds a fee, divide a BHD amount on its statement by the USD price and enter the result here.")
+                }
+                .listRowBackground(Theme.card)
+            }
         }
         .scrollContentBackground(.hidden)
         .themedBackground()
         .navigationTitle("Card settings")
         .navigationBarTitleDisplayMode(.inline)
         .onDisappear {
+            if usdRate <= 0 { usdRate = CardDefaults.usdRate }
             ExpenseStore.fixCardPayments()
             CardReminder.refresh()
         }

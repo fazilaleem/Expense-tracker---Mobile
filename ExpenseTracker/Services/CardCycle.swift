@@ -157,6 +157,16 @@ struct CardMatcher {
     }
 }
 
+/// Converts card entries to the currency the bill is paid in.
+enum CardRate {
+    /// nil when there's no rate for this pair. Rounded to fils, as the bank bills it.
+    static func convert(_ amount: Double, from: String, to: String, usdRate: Double) -> Double? {
+        if from == to { return amount }
+        guard from == "USD", to == "BHD", usdRate > 0 else { return nil }
+        return (amount * usdRate * 1000).rounded() / 1000
+    }
+}
+
 /// One billing cycle of the card, in the main currency.
 struct CardStatement: Identifiable {
     enum State { case upcoming, open, nothingDue, paid, partlyPaid, unpaid, pastDue }
@@ -171,7 +181,11 @@ struct CardStatement: Identifiable {
     let refunds: Double
     /// Bill payments made for this cycle. Never taken off `spent`.
     let paid: Double
-    /// Purchases less refunds in other currencies; not converted, so not in `spent`.
+    /// Purchases less refunds in USD, and what they come to in the totals above.
+    let usd: Double
+    let usdConverted: Double
+    let usdRate: Double
+    /// Purchases less refunds in currencies without a rate, so not in `spent`.
     let otherCurrencies: [String: Double]
     let state: State
 
@@ -184,10 +198,11 @@ struct CardStatement: Identifiable {
     /// Purchases less refunds per category, largest first.
     var byCategory: [(categoryRaw: String, amount: Double)] {
         var totals: [String: Double] = [:]
-        for e in items where e.currency == mainCurrency {
+        for e in items {
+            guard let amount = converted(e) else { continue }
             switch CardMatcher.role(e) {
-            case .purchase: totals[e.categoryRaw, default: 0] += e.amount
-            case .refund: totals[e.categoryRaw, default: 0] -= e.amount
+            case .purchase: totals[e.categoryRaw, default: 0] += amount
+            case .refund: totals[e.categoryRaw, default: 0] -= amount
             default: break
             }
         }
@@ -196,28 +211,45 @@ struct CardStatement: Identifiable {
     }
     let mainCurrency: String
 
-    init(interval: DateInterval, cycle: CardCycle, items: [Expense], currency: String, now: Date) {
+    /// The entry's amount in the main currency.
+    func converted(_ e: Expense) -> Double? {
+        CardRate.convert(e.amount, from: e.currency, to: mainCurrency, usdRate: usdRate)
+    }
+
+    init(interval: DateInterval, cycle: CardCycle, items: [Expense], currency: String, usdRate: Double, now: Date) {
         self.interval = interval
         label = cycle.label(interval)
         closingDay = cycle.closingDay(interval)
         dueDate = cycle.dueDate(interval)
         mainCurrency = currency
+        self.usdRate = usdRate
         self.items = items.sorted { $0.date > $1.date }
         var purchases = 0.0, refunds = 0.0, paid = 0.0
+        var usd = 0.0, usdConverted = 0.0
         var other: [String: Double] = [:]
         for e in items {
             let role = CardMatcher.role(e)
-            let main = e.currency == currency
+            let sign = role == .purchase ? 1.0 : role == .refund ? -1.0 : 0
+            guard let amount = CardRate.convert(e.amount, from: e.currency, to: currency, usdRate: usdRate) else {
+                if sign != 0 { other[e.currency, default: 0] += sign * e.amount }
+                continue
+            }
+            if e.currency != currency {
+                usd += sign * e.amount
+                usdConverted += sign * amount
+            }
             switch role {
-            case .purchase: if main { purchases += e.amount } else { other[e.currency, default: 0] += e.amount }
-            case .refund: if main { refunds += e.amount } else { other[e.currency, default: 0] -= e.amount }
-            case .payment: if main { paid += e.amount }
+            case .purchase: purchases += amount
+            case .refund: refunds += amount
+            case .payment: paid += amount
             case .converted, .none: break
             }
         }
         self.purchases = purchases
         self.refunds = refunds
         self.paid = paid
+        self.usd = usd
+        self.usdConverted = usdConverted
         otherCurrencies = other
         let owed = purchases - refunds
         let endOfDueDay = cycle.calendar.date(byAdding: .day, value: 1, to: dueDate)!
@@ -253,11 +285,14 @@ struct CardPlan: Identifiable {
 struct CardLedger {
     let cycle: CardCycle
     let currency: String
+    let usdRate: Double
     let now: Date
     let items: [Expense]
     private let byCycle: [Date: [Expense]]
 
-    init(all: [Expense], matcher: CardMatcher, cycle: CardCycle, currency: String, now: Date = .now) {
+    init(all: [Expense], matcher: CardMatcher, cycle: CardCycle, currency: String,
+         usdRate: Double = CardDefaults.usdRate, now: Date = .now) {
+        self.usdRate = usdRate
         self.cycle = cycle
         self.currency = currency
         self.now = now
@@ -292,7 +327,8 @@ struct CardLedger {
     }
 
     func statement(_ interval: DateInterval) -> CardStatement {
-        CardStatement(interval: interval, cycle: cycle, items: byCycle[interval.start] ?? [], currency: currency, now: now)
+        CardStatement(interval: interval, cycle: cycle, items: byCycle[interval.start] ?? [],
+                      currency: currency, usdRate: usdRate, now: now)
     }
 
     /// The open cycle first, then back to the first one with entries (2 to 13 cycles).
@@ -337,11 +373,11 @@ struct CardLedger {
         let length = cal.dateComponents([.day], from: s.interval.start, to: s.interval.end).day ?? 30
         let today = (cal.dateComponents([.day], from: s.interval.start, to: now).day ?? 0) + 1
         var byDay: [Int: Double] = [:]
-        for e in s.items where e.currency == currency {
+        for e in s.items {
             let role = CardMatcher.role(e)
-            guard role == .purchase || role == .refund else { continue }
+            guard role == .purchase || role == .refund, let amount = s.converted(e) else { continue }
             let d = (cal.dateComponents([.day], from: s.interval.start, to: e.date).day ?? 0) + 1
-            byDay[min(max(d, 1), length), default: 0] += role == .purchase ? e.amount : -e.amount
+            byDay[min(max(d, 1), length), default: 0] += role == .purchase ? amount : -amount
         }
         var total = 0.0
         return (1...max(1, min(length, today))).map { d in
@@ -369,6 +405,6 @@ extension CardLedger {
     init(all: [Expense], currency: String, now: Date = .now) {
         self.init(all: all,
                   matcher: CardMatcher(label: AppSettings.cardLabel, last4: AppSettings.cardLast4, expenses: all),
-                  cycle: AppSettings.cardCycle, currency: currency, now: now)
+                  cycle: AppSettings.cardCycle, currency: currency, usdRate: AppSettings.cardUSDRate, now: now)
     }
 }

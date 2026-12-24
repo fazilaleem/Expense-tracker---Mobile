@@ -83,19 +83,22 @@ struct ExpenseEditView: View {
     }
 
     private var content: some View {
+        ScrollViewReader { proxy in
         ScrollView {
             VStack(spacing: 16) {
                 if expense == nil { quickEntryBar.appearAnimation() }
                 amountHeader.appearAnimation()
                 categoryCard.appearAnimation(delay: 0.05)
                 detailsCard.appearAnimation(delay: 0.1)
-                if canSplit { instalmentCard.appearAnimation(delay: 0.11) }
+                if canSplit { instalmentCard.appearAnimation(delay: 0.11).id("instalments") }
                 photoCard.appearAnimation(delay: 0.12)
                 if let e = expense { sourceCard(e).appearAnimation(delay: 0.15) }
             }
             .padding(16)
         }
         .scrollDismissesKeyboard(.interactively)
+        .task { await DemoData.scroll(proxy) }
+        }
         .themedBackground()
         .navigationTitle(expense == nil ? kind.newTitle : "Edit")
         .navigationBarTitleDisplayMode(.inline)

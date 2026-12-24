@@ -15,6 +15,7 @@ enum SettingsKey {
     static let cardStartDay = "cardStartDay"
     static let cardDueDay = "cardDueDay"
     static let cardReminders = "cardReminders"
+    static let cardUSDRate = "cardUSDRate"
 }
 
 /// The owner's credit card: cycle 15th–14th, payment due on the 4th of the next month.
@@ -22,6 +23,8 @@ enum CardDefaults {
     static let label = "KFH CC"
     static let startDay = 15
     static let dueDay = 4
+    /// BHD for 1 USD: the dinar's fixed rate.
+    static let usdRate = 0.376
 }
 
 enum AppSettings {
@@ -46,6 +49,11 @@ enum AppSettings {
     static var cardCycle: CardCycle {
         CardCycle(startDay: UserDefaults.standard.object(forKey: SettingsKey.cardStartDay) as? Int ?? CardDefaults.startDay,
                   dueDay: UserDefaults.standard.object(forKey: SettingsKey.cardDueDay) as? Int ?? CardDefaults.dueDay)
+    }
+    /// BHD the card charges for 1 USD.
+    static var cardUSDRate: Double {
+        let saved = UserDefaults.standard.double(forKey: SettingsKey.cardUSDRate)
+        return saved > 0 ? saved : CardDefaults.usdRate
     }
     static var cardReminders: Bool {
         UserDefaults.standard.object(forKey: SettingsKey.cardReminders) as? Bool ?? true

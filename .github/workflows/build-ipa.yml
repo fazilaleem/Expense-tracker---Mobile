@@ -108,12 +108,12 @@ jobs:
               xcrun simctl io "$UDID" screenshot "shots/${mode}-0-overview-${target}.png"
             done
             # tab, element to scroll to, card screen to open
-            for shot in "2 breakdown none" "4 trend none" "4 plans none" "4 none cycle" "4 none payment" "4 none split"; do
+            for shot in "2 breakdown none" "4 trend none" "4 plans none" "4 none cycle" "4 none payment" "4 instalments split" "4 none settings"; do
               set -- $shot
               xcrun simctl terminate "$UDID" $APP 2>/dev/null || true
               xcrun simctl launch "$UDID" $APP -seedDemo YES -hasOnboarded YES -startTab $1 \
                 -defaultCurrency BHD -demoScrollTo $2 -demoCard $3
-              sleep 6
+              sleep 8
               name=$2; if [ "$2" = none ]; then name=$3; fi
               xcrun simctl io "$UDID" screenshot "shots/${mode}-${1}-${name}.png"
             done
