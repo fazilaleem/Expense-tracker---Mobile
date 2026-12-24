@@ -52,7 +52,8 @@ enum DemoData {
         for (daysAgo, amount, refund) in [(0, 12.4, false), (2, 6.75, false), (32, 48.2, false), (36, 21.0, false), (0, 3.5, true)] {
             ctx.insert(Expense(amount: amount, currency: cur, merchant: "Sharaf DG", category: .shopping,
                                date: cal.date(byAdding: .day, value: -daysAgo, to: now)!, source: .sms,
-                               isIncome: refund, account: "0000", bank: CardDefaults.label))
+                               isIncome: refund, account: refund ? nil : "0000",
+                               bank: refund ? "KFC CC" : CardDefaults.label))   // a typo still counts
         }
         ctx.insert(Expense(amount: 20, currency: "USD", merchant: "Cloudflare", category: .subscriptions,
                            date: cal.date(byAdding: .day, value: -31, to: now)!, source: .sms,

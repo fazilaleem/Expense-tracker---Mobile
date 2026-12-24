@@ -32,6 +32,8 @@ struct ExpenseEditView: View {
     @State private var note = ""
     @State private var bank = ""
     @State private var account = ""
+    /// The card and the banks already used, to pick from instead of typing.
+    @State private var bankNames: [String] = []
     @State private var rawText: String?
     @State private var source: ExpenseSource = .manual
     @State private var photo: Data?
@@ -322,6 +324,18 @@ struct ExpenseEditView: View {
             fieldRow(symbol: "building.columns.fill", color: Color(light: 0x0F766E, dark: 0x2DD4BF)) {
                 TextField("Bank or account (optional)", text: $bank)
                     .textInputAutocapitalization(.words)
+                if !bankNames.isEmpty {
+                    Menu {
+                        ForEach(bankNames, id: \.self) { name in Button(name) { bank = name } }
+                    } label: {
+                        Image(systemName: "chevron.up.chevron.down")
+                            .font(.footnote.weight(.semibold))
+                            .foregroundStyle(Theme.emerald)
+                            .frame(width: 32, height: 32)
+                            .contentShape(Rectangle())
+                    }
+                    .accessibilityLabel("Choose bank or card")
+                }
                 TextField("Last 4", text: $account)
                     .keyboardType(.numberPad)
                     .multilineTextAlignment(.trailing)
@@ -580,6 +594,7 @@ struct ExpenseEditView: View {
         guard !loaded else { return }
         loaded = true
         cardMatcher = ExpenseStore.cardMatcher()
+        bankNames = knownBanks()
         guard let e = expense else {
             splitOn = DemoData.isEnabled && UserDefaults.standard.string(forKey: "demoCard") == "split"
             if splitOn { splitEach = 21; splitMonths = 6 }
@@ -625,6 +640,22 @@ struct ExpenseEditView: View {
         e.cardCycleDate = cycleStart.map { cycle.anchor($0) }
     }
 
+    /// The card first, then the banks used most.
+    private func knownBanks() -> [String] {
+        let card = AppSettings.cardLabel
+        let used = ((try? context.fetch(FetchDescriptor<Expense>())) ?? [])
+            .compactMap { $0.bank?.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty && $0 != card && cardMatcher?.isMisspelt($0) != true }
+        let counts = Dictionary(used.map { ($0, 1) }, uniquingKeysWith: +)
+        let banks = counts.sorted { ($1.value, $0.key) < ($0.value, $1.key) }.prefix(10).map(\.key)
+        return (card.isEmpty ? [] : [card]) + banks
+    }
+
+    /// What gets saved: a mistyped card name is corrected.
+    private var storedBank: String? {
+        cardMatcher?.isMisspelt(bankValue) == true ? AppSettings.cardLabel : bankValue
+    }
+
     private var bankValue: String? {
         let b = bank.trimmingCharacters(in: .whitespaces)
         return b.isEmpty ? nil : b
@@ -649,7 +680,7 @@ struct ExpenseEditView: View {
             e.isTransfer = isConverted || kind == .transfer
             setCardFields(e)
             e.note = note.isEmpty ? nil : note
-            e.bank = bankValue
+            e.bank = storedBank
             e.account = account.isEmpty ? nil : account
             e.photo = photo
             e.needsReview = false
@@ -663,7 +694,7 @@ struct ExpenseEditView: View {
             let new = Expense(amount: value, currency: currency, merchant: storedName,
                               category: ExpenseCategory(rawValue: finalRaw) ?? .other, date: date, source: source,
                               isIncome: isIncome, account: account.isEmpty ? nil : account,
-                              bank: bankValue, rawText: rawText, note: note.isEmpty ? nil : note)
+                              bank: storedBank, rawText: rawText, note: note.isEmpty ? nil : note)
             new.categoryRaw = finalRaw
             new.photo = photo
             new.isTransfer = kind == .transfer

@@ -29,13 +29,18 @@ extension ExpenseStore {
         let matcher = CardMatcher(label: AppSettings.cardLabel, last4: AppSettings.cardLast4, expenses: all)
         var changed = all.filter { applyCardRules($0, matcher) }.count
         for e in all where e.cardRole == .payment && markPaymentOtherSide(of: e) { changed += 1 }
+        // A mistyped card name would also show up as a separate bank.
+        for e in all where matcher.isMisspelt(e.bank) {
+            e.bank = AppSettings.cardLabel
+            changed += 1
+        }
         if changed > 0 { try? context.save() }
         return changed
     }
 
-    /// Runs `fixCardPayments()` once after updating to the version that tracks card payments.
+    /// Runs `fixCardPayments()` once after an update that changes how card entries are recognised.
     static func fixCardPaymentsOnce() {
-        let key = "cardPaymentFixV12"
+        let key = "cardFixV122"
         guard !UserDefaults.standard.bool(forKey: key) else { return }
         fixCardPayments()
         UserDefaults.standard.set(true, forKey: key)

@@ -129,6 +129,23 @@ final class CardCycleTests: XCTestCase {
         XCTAssertFalse(m.matches(tx(1, day, bank: "Al Salam", account: "0000")))
     }
 
+    func testMistypedCardNameStillCounts() {
+        let m = matcher()
+        for name in ["KFC CC", "kfc cc", "KHF CC", "KFHCC", "KF CC", "KFHH CC", "KFC Credit Card"] {
+            XCTAssertTrue(m.isMisspelt(name), name)
+            XCTAssertTrue(m.isCard(bank: name, account: nil), name)
+        }
+        for name in ["KFH CC", "KFH", "KFC", "KFH DC", "KIB CC", "NBK CC", "NBB CC", "Al Salam Bank", "CC", ""] {
+            XCTAssertFalse(m.isMisspelt(name), name)
+        }
+        XCTAssertFalse(m.isMisspelt(nil))
+        // A refund filed under Shopping lands on the card and comes off its spending.
+        let s = ledger([tx(40, d(2026, 12, 16)), tx(15.93, d(2026, 12, 20), income: true, bank: "KFC CC")],
+                       now: d(2026, 12, 24)).statements()[0]
+        XCTAssertEqual(s.refunds, 15.93, accuracy: 1e-9)
+        XCTAssertEqual(s.spent, 24.07, accuracy: 1e-9)
+    }
+
     func testRecognisesBillPayments() {
         XCTAssertTrue(CardMatcher.isPaymentText("Payment of BHD 50.000 received on your Card no. XXXX0000"))
         XCTAssertTrue(CardMatcher.isPaymentText("Thank you for your payment of BHD 50.000"))

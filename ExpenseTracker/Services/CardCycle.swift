@@ -105,11 +105,38 @@ struct CardMatcher {
             .split(whereSeparator: \.isWhitespace).joined(separator: " ")
     }
 
+    /// The card's name typed with a slip, e.g. "KFC CC", "KHF CC" or "KFHCC" for "KFH CC".
+    /// Never true for another bank's card ("NBK CC") or for the bank alone ("KFH", "KFC").
+    func isMisspelt(_ bank: String?) -> Bool {
+        let typed = Self.clean(bank)
+        guard typed != label else { return false }
+        let a = typed.filter { $0.isLetter || $0.isNumber }, b = label.filter { $0.isLetter || $0.isNumber }
+        if a == b { return !b.isEmpty }
+        guard a.hasSuffix("cc"), b.hasSuffix("cc") else { return false }
+        let name = String(a.dropLast(2)), right = String(b.dropLast(2))
+        guard right.count >= 3, Self.isOneSlip(Array(name), Array(right)) else { return false }
+        guard let other = BankDetector.detect(text: name, sender: name) else { return true }
+        return Self.clean(other) == base
+    }
+
+    /// One letter wrong, missing, extra, or two neighbours swapped.
+    private static func isOneSlip(_ a: [Character], _ b: [Character]) -> Bool {
+        guard abs(a.count - b.count) <= 1 else { return false }
+        var start = 0
+        while start < min(a.count, b.count), a[start] == b[start] { start += 1 }
+        let x = Array(a[start...]), y = Array(b[start...])
+        if x.count == y.count {
+            if x.dropFirst() == y.dropFirst() { return true }
+            return x.count >= 2 && x[0] == y[1] && x[1] == y[0] && x.dropFirst(2) == y.dropFirst(2)
+        }
+        return x.count > y.count ? Array(x.dropFirst()) == y : x == Array(y.dropFirst())
+    }
+
     /// The entry is on the card itself.
     func isCard(bank: String?, account: String?) -> Bool {
         guard !label.isEmpty else { return false }
         let b = Self.clean(bank)
-        if b == label { return true }
+        if b == label || isMisspelt(bank) { return true }
         // An Apple Pay tap may only say "KFH": accept it when the card number matches.
         guard let account, digits.contains(account) else { return false }
         return b.isEmpty || b == base
