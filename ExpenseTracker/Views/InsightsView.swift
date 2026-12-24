@@ -467,16 +467,16 @@ struct InsightsView: View {
             switch breakdown {
             case .category:
                 let c = CategoryStyle.of(key)
-                return Slice(id: key, title: key, symbol: c.symbol, color: c.color, total: total, items: list)
+                return Slice(id: key, title: key, symbol: c.symbol, color: c.color, totals: totals, items: list)
             case .merchant:
                 let c = list.first?.style ?? CategoryStyle.of(ExpenseCategory.other.rawValue)
-                return Slice(id: key, title: key, symbol: c.symbol, color: c.color, total: total, items: list)
+                return Slice(id: key, title: key, symbol: c.symbol, color: c.color, totals: totals, items: list)
             case .bank:
                 return Slice(id: key, title: key, symbol: key == "Not set" ? "questionmark.circle" : "building.columns.fill",
                              color: key == "Not set" ? .secondary : Color(light: 0x0F766E, dark: 0x2DD4BF),
-                             total: total, items: list)
+                             totals: totals, items: list)
             case .weekday:
-                return Slice(id: key, title: key, symbol: "calendar", color: blue, total: total, items: list)
+                return Slice(id: key, title: key, symbol: "calendar", color: blue, totals: totals, items: list)
             }
         }
         .sorted { ($0.totals.spent, $0.totals.received, $1.title) > ($1.totals.spent, $1.totals.received, $0.title) }
