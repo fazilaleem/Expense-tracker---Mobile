@@ -7,8 +7,8 @@ options:
 settings:
   base:
     SWIFT_VERSION: "5.9"
-    MARKETING_VERSION: "1.0"
-    CURRENT_PROJECT_VERSION: "1"
+    MARKETING_VERSION: "1.1"
+    CURRENT_PROJECT_VERSION: "2"
     DEVELOPMENT_TEAM: ""   # set your Apple ID team in Xcode > Signing
 targets:
   ExpenseTracker:
@@ -20,6 +20,8 @@ targets:
       path: ExpenseTracker/Resources/Info.plist
       properties:
         CFBundleDisplayName: Pocket Pulse
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         NSFaceIDUsageDescription: Unlock your expenses with Face ID.
         NSMicrophoneUsageDescription: Speak an expense instead of typing it.
         NSSpeechRecognitionUsageDescription: Turns what you say into an expense, on your iPhone.
