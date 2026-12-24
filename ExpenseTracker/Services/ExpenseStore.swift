@@ -38,10 +38,15 @@ enum ExpenseStore {
             return .ignored("No transaction amount found in the message.")
         }
         if let forceIncome { parsed.isIncome = forceIncome }
-        if parsed.isIncome && AppSettings.ignoreIncome {
+        let bankName = (bank?.trimmingCharacters(in: .whitespaces)).flatMap { $0.isEmpty ? nil : $0 }
+            ?? BankDetector.detect(text: text, sender: sender)
+        // Refunds and payments on the card are always kept, so its balance stays right.
+        let onCard = cardMatcher().isCard(bank: bankName, account: parsed.account)
+        if parsed.isIncome && AppSettings.ignoreIncome && !onCard {
             return .ignored("Income messages are ignored (see Settings).")
         }
-        let categoryRaw = Categorizer.categoryRaw(merchant: parsed.merchant, text: text, isIncome: parsed.isIncome)
+        // A card refund goes back to the category it was spent in, not to Income.
+        let categoryRaw = Categorizer.categoryRaw(merchant: parsed.merchant, text: text, isIncome: parsed.isIncome && !onCard)
         let category = ExpenseCategory(rawValue: categoryRaw) ?? .other
         let expense = Expense(amount: parsed.amount,
                               currency: parsed.currency,
@@ -51,8 +56,7 @@ enum ExpenseStore {
                               source: source,
                               isIncome: parsed.isIncome,
                               account: parsed.account,
-                              bank: (bank?.trimmingCharacters(in: .whitespaces)).flatMap { $0.isEmpty ? nil : $0 }
-                                    ?? BankDetector.detect(text: text, sender: sender),
+                              bank: bankName,
                               rawText: text,
                               sender: sender,
                               needsReview: parsed.confidence < 0.6)
@@ -86,7 +90,10 @@ enum ExpenseStore {
 
     @discardableResult
     static func save(_ expense: Expense) -> LogResult {
-        if AppSettings.mergeDuplicates, let existing = findDuplicate(of: expense) {
+        let matcher = cardMatcher()
+        applyCardRules(expense, matcher)
+        defer { if matcher.matches(expense) { CardReminder.refresh() } }
+        if AppSettings.mergeDuplicates, let existing = findDuplicate(of: expense) ?? findCardPayment(like: expense) {
             // Enrich the existing record instead of double counting.
             if existing.needsReview && !expense.needsReview {
                 existing.merchant = expense.merchant
@@ -95,6 +102,8 @@ enum ExpenseStore {
             }
             if existing.account == nil { existing.account = expense.account }
             if (existing.bank ?? "").isEmpty { existing.bank = expense.bank }
+            if existing.cardCycleDate == nil { existing.cardCycleDate = expense.cardCycleDate }
+            if (existing.note ?? "").isEmpty { existing.note = expense.note }
             if let raw = expense.rawText {
                 existing.rawText = [existing.rawText, raw].compactMap { $0 }.joined(separator: "\n—\n")
             }
@@ -109,6 +118,7 @@ enum ExpenseStore {
             }
         }
         context.insert(expense)
+        markPaymentOtherSide(of: expense)
         try? context.save()
         BudgetService.evaluate(after: expense)
         return .logged(expense)
@@ -156,12 +166,14 @@ enum ExpenseStore {
     // MARK: Instalments
 
     /// Splits `first` (a new entry, or an existing one already holding the edited values and the full amount)
-    /// into `months` monthly instalments: same day each month, equal parts, the last one absorbing rounding.
+    /// into `months` monthly instalments on the same day each month. `each` is the amount of every instalment, for
+    /// plans with extra charges; without it the parts are equal and the last one absorbs rounding.
     @discardableResult
-    static func saveInstalments(_ first: Expense, months: Int, isNew: Bool) -> [Expense] {
+    static func saveInstalments(_ first: Expense, months: Int, each: Double? = nil, isNew: Bool) -> [Expense] {
         let n = Instalments.clampMonths(months)
         let total = first.amount
-        let parts = Instalments.split(total: total, into: n, currency: first.currency)
+        let parts = each.map { Array(repeating: $0, count: n) }
+            ?? Instalments.split(total: total, into: n, currency: first.currency)
         let series = UUID()
         let startDate = first.date
         let baseNote = (first.note?.isEmpty == false) ? first.note! + " · " : ""
@@ -193,17 +205,23 @@ enum ExpenseStore {
         return made
     }
 
-    /// Every instalment of a split, in order.
+    /// Every instalment of a split, in order (not the card purchase it replaced).
     static func series(_ id: UUID) -> [Expense] {
         ((try? context.fetch(FetchDescriptor<Expense>())) ?? [])
-            .filter { $0.seriesID == id }
+            .filter { $0.seriesID == id && $0.cardRole != .converted }
             .sorted { $0.seriesIndex < $1.seriesIndex }
     }
 
     /// Deletes every instalment of a split. Returns how many were removed.
+    /// A card purchase that was replaced by the instalments counts as a normal purchase again.
     @discardableResult
     static func deleteSeries(_ id: UUID) -> Int {
         let items = series(id)
+        for e in (try? context.fetch(FetchDescriptor<Expense>())) ?? [] where e.seriesID == id && e.cardRole == .converted {
+            e.cardRole = .purchase
+            e.isTransfer = false
+            e.seriesID = nil
+        }
         items.forEach { context.delete($0) }
         try? context.save()
         return items.count
@@ -243,6 +261,10 @@ enum ExpenseStore {
                            date: .now, source: .manual, isIncome: e.isIncome, account: e.account, bank: e.bank,
                            note: e.note)
         copy.categoryRaw = e.categoryRaw   // keeps custom categories
+        if e.cardRole != .converted {
+            copy.isTransfer = e.isTransfer
+            copy.cardRole = e.cardRole
+        }
         context.insert(copy)
         try? context.save()
         BudgetService.evaluate(after: copy)

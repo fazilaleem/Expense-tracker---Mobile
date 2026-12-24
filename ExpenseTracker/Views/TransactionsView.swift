@@ -42,8 +42,8 @@ struct TransactionsView: View {
             .map { CategoryStyle.of($0.key) }
     }
 
-    private var filteredSpend: Double {
-        filtered.filter { $0.isSpend && $0.currency == currency }.reduce(0) { $0 + $1.amount }
+    private var filteredNet: Double {
+        FlowTotals(filtered.filter { $0.currency == currency }).net
     }
 
     var body: some View {
@@ -59,7 +59,7 @@ struct TransactionsView: View {
                 HStack {
                     Text("\(filtered.count) results")
                     Spacer()
-                    Text(Formatters.money(filteredSpend, currency)).fontWeight(.semibold)
+                    Text("Net \(Formatters.signedMoney(filteredNet, currency))").fontWeight(.semibold)
                 }
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
@@ -163,14 +163,14 @@ struct TransactionsView: View {
     }
 
     private func dayHeader(_ group: DayGroup) -> some View {
-        let spent = group.items.filter { $0.isSpend && $0.currency == currency }.reduce(0) { $0 + $1.amount }
+        let totals = FlowTotals(group.items.filter { $0.currency == currency })
         return HStack {
             Text(dayTitle(group.day))
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(.primary)
             Spacer()
-            if spent > 0 {
-                Text(Formatters.money(spent, currency))
+            if totals.spent > 0 || totals.received > 0 {
+                Text(Formatters.signedMoney(totals.net, currency))
                     .font(.subheadline.weight(.medium))
                     .monospacedDigit()
             }

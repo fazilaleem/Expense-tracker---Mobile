@@ -22,6 +22,13 @@ struct ExpenseEditView: View {
     @State private var kind: EntryKind = .expense
     @State private var splitOn = false
     @State private var splitMonths = 3
+    /// Amount of each instalment when typed in (nil = equal parts).
+    @State private var splitEach: Double?
+    /// First billing cycle of a card instalment plan (nil = the coming one).
+    @State private var planStart: Date?
+    /// Billing cycle chosen for a card entry (nil = by date).
+    @State private var cycleStart: Date?
+    @State private var cardMatcher: CardMatcher?
     @State private var note = ""
     @State private var bank = ""
     @State private var account = ""
@@ -46,7 +53,25 @@ struct ExpenseEditView: View {
     private var isIncome: Bool { kind == .income }
 
     /// Splitting is offered for new entries and for ones that aren't already part of a split.
-    private var canSplit: Bool { expense?.isInstalment != true }
+    private var canSplit: Bool {
+        expense?.isInstalment != true && !isConverted && (!onCard || kind == .expense)
+    }
+
+    /// On the credit card the three types are purchase, refund and payment.
+    private var onCard: Bool { cardMatcher?.isCard(bank: bankValue, account: account.isEmpty ? nil : account) ?? false }
+    private var isConverted: Bool { expense?.cardRole == .converted }
+    private var cycle: CardCycle { AppSettings.cardCycle }
+    private var openCycle: DateInterval { cycle.interval(containing: .now) }
+
+    /// Cycles to choose from: `ahead` coming ones, the open one, and back.
+    private func cycleChoices(back: Int, ahead: Int) -> [DateInterval] {
+        var i = openCycle
+        for _ in 0..<ahead { i = cycle.next(i) }
+        return (0...(back + ahead)).map { _ in
+            defer { i = cycle.previous(i) }
+            return i
+        }
+    }
 
     var body: some View {
         // Embedded (voice / receipt flows) already provide a NavigationStack.
@@ -164,11 +189,12 @@ struct ExpenseEditView: View {
     private var amountHeader: some View {
         VStack(spacing: 14) {
             Picker("Type", selection: $kind.animation(.snappy)) {
-                Text("Expense").tag(EntryKind.expense)
-                Text("Income").tag(EntryKind.income)
-                Text("Transfer").tag(EntryKind.transfer)
+                Text(onCard ? "Purchase" : "Expense").tag(EntryKind.expense)
+                Text(onCard ? "Refund" : "Income").tag(EntryKind.income)
+                Text(onCard ? "Payment" : "Transfer").tag(EntryKind.transfer)
             }
             .pickerStyle(.segmented)
+            .disabled(isConverted)
             .frame(maxWidth: 320)
             .onChange(of: kind) { _, new in
                 // A transfer goes in Transfers unless you picked something yourself.
@@ -176,14 +202,19 @@ struct ExpenseEditView: View {
                 withAnimation(.snappy) {
                     switch new {
                     case .transfer: categoryRaw = ExpenseCategory.transfer.rawValue
-                    case .income: categoryRaw = ExpenseCategory.income.rawValue
+                    case .income:
+                        // A card refund goes back to the category it was spent in.
+                        categoryRaw = onCard ? Categorizer.categoryRaw(merchant: merchant, text: nil, isIncome: false)
+                            : ExpenseCategory.income.rawValue
                     case .expense:
                         categoryRaw = Categorizer.categoryRaw(merchant: merchant, text: nil, isIncome: false)
                     }
                 }
             }
-            if kind == .transfer {
-                Text("Money moved between your own accounts. Not counted as income or spending.")
+            if isConverted || kind == .transfer {
+                Text(isConverted ? "Being paid in instalments, so this purchase itself isn't counted. Delete the instalments to count it again."
+                     : onCard ? "Paid towards the card bill. Not counted as income, and never taken off your card spending."
+                     : "Money moved between your own accounts. Not counted as income or spending.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
@@ -280,7 +311,7 @@ struct ExpenseEditView: View {
                     .textInputAutocapitalization(.words)
                     .onChange(of: merchant) { _, new in
                         guard !userPickedCategory, expense == nil else { return }
-                        let guess = Categorizer.categoryRaw(merchant: new, text: nil, isIncome: isIncome)
+                        let guess = Categorizer.categoryRaw(merchant: new, text: nil, isIncome: isIncome && !onCard)
                         if guess != categoryRaw { withAnimation(.snappy) { categoryRaw = guess } }
                     }
             }
@@ -302,6 +333,20 @@ struct ExpenseEditView: View {
                 DatePicker("Date", selection: $date).labelsHidden()
                 Spacer()
             }
+            if onCard && !isConverted && !(splitOn && canSplit) {
+                Divider().padding(.leading, 48)
+                fieldRow(symbol: "creditcard.fill", color: Theme.emerald) {
+                    Text(kind == .transfer ? "Pays cycle" : "Cycle")
+                    Spacer()
+                    Picker("Billing cycle", selection: $cycleStart) {
+                        Text("Automatic").tag(Date?.none)
+                        ForEach(cycleChoices(back: 12, ahead: 1), id: \.start) { i in
+                            Text(cycle.label(i)).tag(Date?.some(i.start))
+                        }
+                    }
+                    .labelsHidden()
+                }
+            }
             Divider().padding(.leading, 48)
             fieldRow(symbol: "text.alignleft", color: Color(light: 0x8B5CF6, dark: 0xA78BFA)) {
                 TextField("Add a note", text: $note, axis: .vertical)
@@ -322,6 +367,31 @@ struct ExpenseEditView: View {
                 Stepper(value: $splitMonths, in: Instalments.minMonths...Instalments.maxMonths) {
                     Text("\(splitMonths) months").font(.subheadline.weight(.semibold)).monospacedDigit()
                 }
+                HStack {
+                    Text("Each instalment").font(.subheadline)
+                    Spacer()
+                    Text(currency).font(.subheadline).foregroundStyle(.secondary)
+                    TextField(equalPart.formatted(.number.precision(.fractionLength(0...3))), value: $splitEach,
+                              format: .number.precision(.fractionLength(0...3)))
+                        .keyboardType(.decimalPad)
+                        .multilineTextAlignment(.trailing)
+                        .font(.subheadline.weight(.semibold))
+                        .frame(width: 100)
+                        .padding(.horizontal, 10).padding(.vertical, 8)
+                        .background(Theme.elevated, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                }
+                if onCard {
+                    HStack {
+                        Text("First bill").font(.subheadline)
+                        Spacer()
+                        Picker("First bill", selection: Binding(get: { planStart ?? openCycle.end }, set: { planStart = $0 })) {
+                            ForEach(cycleChoices(back: 12, ahead: 3), id: \.start) { i in
+                                Text(cycle.label(i)).tag(i.start)
+                            }
+                        }
+                        .labelsHidden()
+                    }
+                }
                 Text(splitPreview)
                     .font(.footnote)
                     .foregroundStyle(.secondary)
@@ -331,10 +401,27 @@ struct ExpenseEditView: View {
         .card()
     }
 
+    private var typedEach: Double? { splitEach.flatMap { $0 > 0 ? $0 : nil } }
+    /// An equal share, rounded to the currency's decimals.
+    private var equalPart: Double {
+        let f = pow(10, Double(Instalments.decimals(for: currency)))
+        return ((amount ?? 0) / Double(splitMonths) * f).rounded() / f
+    }
+
     private var splitPreview: String {
         guard let total = amount, total > 0 else { return "Enter an amount to see the instalments." }
         let parts = Instalments.split(total: total, into: splitMonths, currency: currency)
         let first = parts[0], last = parts[parts.count - 1]
+        if onCard || typedEach != nil {
+            let each = typedEach ?? equalPart
+            let sum = each * Double(splitMonths), extra = sum - total
+            var text = "\(splitMonths) × \(Formatters.money(each, currency)) = \(Formatters.money(sum, currency))"
+            if extra > 0.0005 { text += ", including \(Formatters.money(extra, currency)) in charges" }
+            if extra < -0.0005 { text += ", which is \(Formatters.money(-extra, currency)) less than the purchase" }
+            return text + (onCard
+                ? ". One is added to each billing cycle until the plan ends, and the purchase itself is no longer counted."
+                : ". Same day each month. Only instalments up to today count towards budgets.")
+        }
         let lastDate = Instalments.addMonths(splitMonths - 1, to: date)
         let range = "\(date.formatted(.dateTime.day().month(.abbreviated))) → "
             + lastDate.formatted(.dateTime.day().month(.abbreviated).year())
@@ -460,6 +547,7 @@ struct ExpenseEditView: View {
             if let a = p.account { account = a }
             if let r = p.rawText { rawText = r; source = .sms }
             if let ph = p.photo { photo = ph }
+            if let k = p.kind { kind = k }
         }
         amountFocused = false
     }
@@ -488,7 +576,10 @@ struct ExpenseEditView: View {
     private func load() {
         guard !loaded else { return }
         loaded = true
+        cardMatcher = ExpenseStore.cardMatcher()
         guard let e = expense else {
+            splitOn = DemoData.isEnabled && UserDefaults.standard.string(forKey: "demoCard") == "split"
+            if splitOn { splitEach = 21; splitMonths = 6 }
             if let p = prefill { apply(p) }
             amountFocused = prefill?.amount == nil
             return
@@ -500,10 +591,35 @@ struct ExpenseEditView: View {
         userPickedCategory = true
         date = e.date
         kind = e.isTransfer ? .transfer : (e.isIncome ? .income : .expense)
+        cycleStart = e.cardCycleDate.map { cycle.interval(containing: $0).start }
         note = e.note ?? ""
         bank = e.bank ?? ""
         account = e.account ?? ""
         photo = e.photo
+        if onCard && !isConverted {
+            switch CardMatcher.role(e) {
+            case .purchase: kind = .expense
+            case .refund: kind = .income
+            case .payment: kind = .transfer
+            case .converted, .none: break
+            }
+        }
+    }
+
+    /// Records what a card entry is and which cycle it was put in.
+    private func setCardFields(_ e: Expense) {
+        guard !isConverted else { return }
+        guard onCard else {
+            // Changed away from "transfer" by hand: don't treat it as a bill payment again.
+            if e.cardRole == .payment { e.cardRole = kind == .transfer ? .payment : CardRole.none }
+            else if e.cardRole != CardRole.none { e.cardRole = nil }
+            e.cardCycleDate = nil
+            return
+        }
+        e.cardRole = kind == .expense ? .purchase : kind == .income ? .refund : .payment
+        if kind == .transfer { e.isIncome = true }   // money onto the card
+        // An instalment's own date already puts it in its cycle.
+        e.cardCycleDate = cycleStart.map { cycle.anchor($0) }
     }
 
     private var bankValue: String? {
@@ -515,7 +631,7 @@ struct ExpenseEditView: View {
         guard let value = amount, value > 0 else { return }
         let name = merchant.trimmingCharacters(in: .whitespaces)
         let storedName = name.isEmpty ? "Unknown" : name
-        let finalRaw = isIncome && !userPickedCategory ? ExpenseCategory.income.rawValue : categoryRaw
+        let finalRaw = isIncome && !onCard && !userPickedCategory ? ExpenseCategory.income.rawValue : categoryRaw
         let shouldLearn = rememberCategory && !name.isEmpty && kind == .expense && finalRaw != ExpenseCategory.other.rawValue
         let split = splitOn && canSplit
 
@@ -527,14 +643,15 @@ struct ExpenseEditView: View {
             e.categoryRaw = finalRaw
             e.date = date
             e.isIncome = isIncome
-            e.isTransfer = kind == .transfer
+            e.isTransfer = isConverted || kind == .transfer
+            setCardFields(e)
             e.note = note.isEmpty ? nil : note
             e.bank = bankValue
             e.account = account.isEmpty ? nil : account
             e.photo = photo
             e.needsReview = false
             if split {
-                ExpenseStore.saveInstalments(e, months: splitMonths, isNew: false)
+                saveSplit(e, isNew: false)
             } else {
                 try? context.save()
                 BudgetService.evaluate(after: e)
@@ -547,8 +664,9 @@ struct ExpenseEditView: View {
             new.categoryRaw = finalRaw
             new.photo = photo
             new.isTransfer = kind == .transfer
+            setCardFields(new)
             if split {
-                ExpenseStore.saveInstalments(new, months: splitMonths, isNew: true)
+                saveSplit(new, isNew: true)
             } else {
                 let result = ExpenseStore.save(new)
                 NotificationService.confirm(result)
@@ -556,8 +674,19 @@ struct ExpenseEditView: View {
             if shouldLearn && userPickedCategory { Categorizer.learn(merchant: name, raw: finalRaw) }
         }
         try? context.save()
+        if onCard { CardReminder.refresh() }
         saved.toggle()
         dismiss()
+    }
+
+    private func saveSplit(_ e: Expense, isNew: Bool) {
+        if onCard {
+            e.cardCycleDate = nil
+            ExpenseStore.saveCardPlan(e, months: splitMonths, each: typedEach ?? equalPart,
+                                      firstCycle: planStart ?? openCycle.end, isNew: isNew)
+        } else {
+            ExpenseStore.saveInstalments(e, months: splitMonths, each: typedEach, isNew: isNew)
+        }
     }
 }
 

@@ -132,6 +132,11 @@ final class Budget {
         return "\(i.start.formatted(.dateTime.day().month(.abbreviated))) – \(end.formatted(.dateTime.day().month(.abbreviated)))"
     }
 
+    /// Entries that change what's used: matching expenses, and money in under the same category.
+    func counts(_ e: Expense) -> Bool {
+        e.currency == currency && (categoryRaw == nil || e.categoryRaw == categoryRaw) && e.budgetAmount != 0
+    }
+
     func applies(to e: Expense) -> Bool {
         e.isSpend && e.currency == currency && (categoryRaw == nil || e.categoryRaw == categoryRaw)
     }

@@ -8,6 +8,7 @@ struct ExpenseTrackerApp: App {
         if !DemoData.isEnabled { AppSettings.applyLocalCurrencyOnce() }
         NotificationService.configure()
         BudgetService.migrateLegacyMonthlyBudget()
+        ExpenseStore.fixCardPaymentsOnce()
         ExpenseStore.fixTransfersOnce()
         if DemoData.isEnabled {
             DemoData.seedIfNeeded()
@@ -71,6 +72,7 @@ struct ContentView: View {
         .onChange(of: scenePhase) { _, phase in
             // Lock again whenever the app goes to the background.
             if phase == .background && appLock { locked = true }
+            if phase == .active { CardReminder.refresh() }
         }
         .sheet(isPresented: Binding(get: { !hasOnboarded }, set: { if !$0 { hasOnboarded = true } })) {
             NavigationStack {

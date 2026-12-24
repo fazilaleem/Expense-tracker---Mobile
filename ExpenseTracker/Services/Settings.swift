@@ -14,6 +14,7 @@ enum SettingsKey {
     static let cardLast4 = "cardLast4"
     static let cardStartDay = "cardStartDay"
     static let cardDueDay = "cardDueDay"
+    static let cardReminders = "cardReminders"
 }
 
 /// The owner's credit card: cycle 15th–14th, payment due on the 4th of the next month.
@@ -36,6 +37,18 @@ enum AppSettings {
     /// When true, incoming credits (salary, refunds) from SMS are not recorded at all.
     static var ignoreIncome: Bool {
         UserDefaults.standard.object(forKey: SettingsKey.ignoreIncome) as? Bool ?? false
+    }
+
+    static var cardLabel: String {
+        UserDefaults.standard.string(forKey: SettingsKey.cardLabel) ?? CardDefaults.label
+    }
+    static var cardLast4: String { UserDefaults.standard.string(forKey: SettingsKey.cardLast4) ?? "" }
+    static var cardCycle: CardCycle {
+        CardCycle(startDay: UserDefaults.standard.object(forKey: SettingsKey.cardStartDay) as? Int ?? CardDefaults.startDay,
+                  dueDay: UserDefaults.standard.object(forKey: SettingsKey.cardDueDay) as? Int ?? CardDefaults.dueDay)
+    }
+    static var cardReminders: Bool {
+        UserDefaults.standard.object(forKey: SettingsKey.cardReminders) as? Bool ?? true
     }
 
     /// One-time switch of the main currency to BHD (the owner's local currency).

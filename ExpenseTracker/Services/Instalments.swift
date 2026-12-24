@@ -1,9 +1,9 @@
 import Foundation
 
-/// Splitting one amount into equal monthly instalments.
+/// Splitting one amount into monthly instalments.
 enum Instalments {
     static let minMonths = 2
-    static let maxMonths = 12
+    static let maxMonths = 60
 
     static func clampMonths(_ n: Int) -> Int { min(maxMonths, max(minMonths, n)) }
 

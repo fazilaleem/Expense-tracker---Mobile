@@ -106,12 +106,13 @@ struct InsightsView: View {
 
     var body: some View {
         NavigationStack {
+            ScrollViewReader { proxy in
             ScrollView {
                 VStack(spacing: 16) {
                     controls.appearAnimation()
                     summaryCard.appearAnimation(delay: 0.05)
                     trendCard.appearAnimation(delay: 0.1)
-                    if !current.isEmpty { breakdownCard.appearAnimation(delay: 0.15) }
+                    if !current.isEmpty { breakdownCard.appearAnimation(delay: 0.15).id("breakdown") }
                     if !spending.isEmpty { largestCard.appearAnimation(delay: 0.2) }
                     monthsCard.appearAnimation(delay: 0.25)
                 }
@@ -123,6 +124,8 @@ struct InsightsView: View {
                 .animation(.snappy, value: bankFilter)
             }
             .scrollIndicators(.hidden)
+            .task { await DemoData.scroll(proxy) }
+            }
             .themedBackground()
             .navigationTitle("Insights")
             .sensoryFeedback(.selection, trigger: anchor)
@@ -479,8 +482,10 @@ struct InsightsView: View {
                 return Slice(id: key, title: key, symbol: "calendar", color: blue, totals: totals, items: list)
             }
         }
-        .sorted { ($0.totals.spent, $0.totals.received, $1.title) > ($1.totals.spent, $1.totals.received, $0.title) }
+        .sorted { ($0.totals.net, $0.title) < ($1.totals.net, $1.title) }   // most spent first, money in last
     }
+
+    private var netSpendTotal: Double { slices.reduce(0) { $0 + $1.totals.netSpend } }
 
     /// The 10 busiest merchants, counting money in as well as out.
     private var topMerchants: [Slice] {
@@ -495,7 +500,7 @@ struct InsightsView: View {
             }
             .pickerStyle(.segmented)
 
-            if breakdown == .category && spent > 0 { donut }
+            if breakdown == .category && netSpendTotal > 0 { donut }
 
             let list = breakdown == .merchant ? topMerchants : slices
             VStack(spacing: 2) {
@@ -503,7 +508,7 @@ struct InsightsView: View {
                     NavigationLink {
                         FilteredExpensesView(title: slice.title, subtitle: periodTitle, expenses: slice.items)
                     } label: {
-                        SliceRow(slice: slice, share: slice.totals.spent / max(spent, 0.01), currency: currency)
+                        SliceRow(slice: slice, share: slice.totals.netSpend / max(netSpendTotal, 0.01), currency: currency)
                     }
                     .buttonStyle(.plain)
                 }
@@ -512,20 +517,24 @@ struct InsightsView: View {
         .card()
     }
 
+    /// Slices are what each category cost after its money in; the middle is income less spending.
     private var donut: some View {
-        Chart(slices.filter { $0.totals.spent > 0 }) { s in
-            SectorMark(angle: .value("Spent", s.totals.spent), innerRadius: .ratio(0.64), angularInset: 2)
+        Chart(slices.filter { $0.totals.netSpend > 0 }) { s in
+            SectorMark(angle: .value("Net spent", s.totals.netSpend), innerRadius: .ratio(0.66), angularInset: 2)
                 .foregroundStyle(s.color)
                 .cornerRadius(4)
         }
         .chartLegend(.hidden)
-        .frame(height: 170)
+        .frame(height: 190)
         .overlay {
             VStack(spacing: 2) {
-                Text("Spent").font(.caption).foregroundStyle(.secondary)
-                Text(Formatters.money(spent, currency)).font(.headline.weight(.bold)).minimumScaleFactor(0.6)
+                Text("Net").font(.caption).foregroundStyle(.secondary)
+                Text(Formatters.signedMoney(net, currency))
+                    .font(.headline.weight(.bold))
+                    .foregroundStyle(net > 0 ? Theme.income : .primary)
             }
-            .frame(width: 110)
+            .lineLimit(1).minimumScaleFactor(0.6)
+            .frame(width: 104)
         }
     }
 
@@ -612,13 +621,11 @@ private struct SliceRow: View {
     let share: Double
     let currency: String
 
-    /// Money out; for groups with only income, money in; for transfers, a neutral mark.
+    /// Money in less money out; a neutral mark for transfers.
     private var amount: Text {
-        if slice.totals.spent > 0 { return Text(Formatters.money(slice.totals.spent, currency)) }
-        if slice.totals.received > 0 {
-            return Text("+" + Formatters.money(slice.totals.received, currency)).foregroundColor(Theme.income)
-        }
-        return Text("⇄ not counted").foregroundColor(.secondary)
+        let t = slice.totals
+        guard t.spent > 0 || t.received > 0 else { return Text("⇄ not counted").foregroundColor(.secondary) }
+        return Text(Formatters.signedMoney(t.net, currency)).foregroundColor(t.net > 0 ? Theme.income : .primary)
     }
 
     var body: some View {
@@ -640,12 +647,9 @@ private struct SliceRow: View {
                 }
                 .frame(height: 6)
                 HStack {
-                    Text("\(slice.items.count) transaction\(slice.items.count == 1 ? "" : "s")")
-                    if slice.totals.spent > 0 && slice.totals.received > 0 {
-                        Text("+\(Formatters.money(slice.totals.received, currency)) in").foregroundStyle(Theme.income)
-                    }
+                    Text(InOutText.line(slice.totals, count: slice.items.count, currency: currency)).lineLimit(1)
                     Spacer()
-                    Text("\(Int((share * 100).rounded()))%")
+                    if share > 0 { Text("\(Int((share * 100).rounded()))%") }
                 }
                 .font(.caption2).foregroundStyle(.secondary)
             }
@@ -671,10 +675,7 @@ struct FilteredExpensesView: View {
                 HStack {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(subtitle).font(.caption).foregroundStyle(.secondary)
-                        // Mixed groups show the net; one-way groups show the plain total.
-                        Text(totals.received > 0
-                             ? (totals.net >= 0 ? "+" : "−") + Formatters.money(abs(totals.net), currency)
-                             : Formatters.money(totals.spent, currency))
+                        Text(Formatters.signedMoney(totals.net, currency))
                             .font(.title2.weight(.bold))
                             .foregroundStyle(totals.net > 0 ? Theme.income : .primary)
                     }

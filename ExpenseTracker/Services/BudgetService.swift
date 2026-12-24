@@ -17,16 +17,16 @@ enum BudgetService {
         // Future-dated entries (e.g. later instalments) don't count until their day comes.
         let now = Date.now
         let spent = expenses
-            .filter { budget.applies(to: $0) && interval.contains($0.date) && $0.date <= now }
-            .reduce(0) { $0 + $1.amount }
-        return BudgetStatus(spent: spent, limit: budget.limit, warnAt: budget.warnAt, interval: interval)
+            .filter { budget.counts($0) && interval.contains($0.date) && $0.date <= now }
+            .reduce(0) { $0 + $1.budgetAmount }
+        return BudgetStatus(spent: max(spent, 0), limit: budget.limit, warnAt: budget.warnAt, interval: interval)
     }
 
     static func status(of budget: Budget, at date: Date = .now) -> BudgetStatus {
         let interval = budget.interval(at: date)
         let start = interval.start, end = interval.end
         let descriptor = FetchDescriptor<Expense>(predicate: #Predicate {
-            $0.date >= start && $0.date < end && $0.isIncome == false && $0.isTransfer == false
+            $0.date >= start && $0.date < end && $0.isTransfer == false
         })
         let items = (try? ExpenseStore.context.fetch(descriptor)) ?? []
         return status(of: budget, at: date, in: items)

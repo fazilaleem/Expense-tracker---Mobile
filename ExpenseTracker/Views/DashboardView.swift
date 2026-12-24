@@ -35,9 +35,17 @@ struct DashboardView: View {
     }
 
     private var byCategory: [CategoryTotal] {
-        Dictionary(grouping: spending, by: \.categoryRaw)
-            .map { CategoryTotal(category: CategoryStyle.of($0.key), total: $0.value.reduce(0) { $0 + $1.amount }, count: $0.value.count) }
-            .sorted { $0.total > $1.total }
+        Dictionary(grouping: monthExpenses.filter { $0.currency == currency && !$0.isTransfer }, by: \.categoryRaw)
+            .map { CategoryTotal(category: CategoryStyle.of($0.key), totals: FlowTotals($0.value), count: $0.value.count) }
+            .sorted { ($0.net, $0.id) < ($1.net, $1.id) }   // most spent first, money in last
+    }
+
+    /// Categories where more went out than came in: the slices of the chart.
+    private var netSpending: [CategoryTotal] { byCategory.filter { $0.netSpend > 0 } }
+
+    /// Spending the monthly budget is measured against (refunds taken off).
+    private var budgetSpent: Double {
+        max(monthExpenses.filter { $0.currency == currency }.reduce(0) { $0 + $1.budgetAmount }, 0)
     }
 
     private var byDay: [DayTotal] {
@@ -69,8 +77,8 @@ struct DashboardView: View {
     private var selectedCategory: CategoryTotal? {
         guard let angle = selectedAngle else { return nil }
         var running = 0.0
-        for item in byCategory {
-            running += item.total
+        for item in netSpending {
+            running += item.netSpend
             if angle <= running { return item }
         }
         return nil
@@ -91,7 +99,7 @@ struct DashboardView: View {
         let today = cal.component(.day, from: .now)
         let daysInMonth = cal.range(of: .day, in: .month, for: .now)?.count ?? 30
         let daysLeft = max(1, daysInMonth - today + 1)
-        return max(budget - total, 0) / Double(daysLeft)
+        return max(budget - budgetSpent, 0) / Double(daysLeft)
     }
 
     /// Budgets at or above their warning level right now.
@@ -270,7 +278,7 @@ struct DashboardView: View {
     }
 
     private var budgetBar: some View {
-        let ratio = budget > 0 ? total / budget : 0
+        let ratio = budget > 0 ? budgetSpent / budget : 0
         return VStack(alignment: .leading, spacing: 6) {
             GeometryReader { geo in
                 ZStack(alignment: .leading) {
@@ -284,8 +292,8 @@ struct DashboardView: View {
             .frame(height: 8)
             HStack {
                 Text(ratio > 1
-                     ? "Over by \(Formatters.money(total - budget, currency))"
-                     : "\(Formatters.money(budget - total, currency)) left")
+                     ? "Over by \(Formatters.money(budgetSpent - budget, currency))"
+                     : "\(Formatters.money(budget - budgetSpent, currency)) left")
                 Spacer()
                 Text("\(Int((ratio * 100).rounded()))% of \(Formatters.compactMoney(budget, currency))")
             }
@@ -374,8 +382,8 @@ struct DashboardView: View {
             SectionTitle(title: "Where it went", trailing: "\(byCategory.count) categories")
 
             ZStack {
-                Chart(byCategory) { item in
-                    SectorMark(angle: .value("Amount", item.total),
+                Chart(netSpending) { item in
+                    SectorMark(angle: .value("Amount", item.netSpend),
                                innerRadius: .ratio(0.66),
                                outerRadius: .ratio(selectedCategory?.id == item.id ? 1.0 : 0.92),
                                angularInset: 2)
@@ -392,13 +400,16 @@ struct DashboardView: View {
                     if let sel = selectedCategory {
                         Image(systemName: sel.category.symbol).foregroundStyle(sel.category.color)
                         Text(sel.category.shortName).font(.caption).foregroundStyle(.secondary)
-                        Text(Formatters.compactMoney(sel.total, currency))
-                            .font(.title3.weight(.bold)).contentTransition(.numericText(value: sel.total))
+                        Text(Formatters.signedMoney(sel.net, currency))
+                            .font(.headline.weight(.bold)).contentTransition(.numericText(value: sel.net))
                     } else {
-                        Text("Total").font(.caption).foregroundStyle(.secondary)
-                        Text(Formatters.compactMoney(total, currency)).font(.title3.weight(.bold))
+                        Text("Net").font(.caption).foregroundStyle(.secondary)
+                        Text(Formatters.signedMoney(net, currency)).font(.headline.weight(.bold))
+                            .foregroundStyle(net > 0 ? Theme.income : .primary)
                     }
                 }
+                .lineLimit(1).minimumScaleFactor(0.6)
+                .frame(width: 112)
                 .allowsHitTesting(false)
             }
             .sensoryFeedback(.selection, trigger: selectedCategory?.id)
@@ -412,7 +423,8 @@ struct DashboardView: View {
                                                  $0.currency == currency && $0.categoryRaw == item.category.rawValue
                                              })
                     } label: {
-                        CategoryBarRow(item: item, share: item.total / max(total, 0.01), currency: currency)
+                        CategoryBarRow(item: item, share: item.netSpend / max(netSpending.reduce(0) { $0 + $1.netSpend }, 0.01),
+                                       currency: currency)
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
@@ -499,8 +511,10 @@ struct DashboardView: View {
 
 struct CategoryTotal: Identifiable {
     let category: CategoryStyle
-    let total: Double
+    let totals: FlowTotals
     let count: Int
+    var net: Double { totals.net }
+    var netSpend: Double { totals.netSpend }
     var id: String { category.rawValue }
 }
 
@@ -543,21 +557,24 @@ private struct CategoryBarRow: View {
                 HStack {
                     Text(item.category.rawValue).font(.subheadline.weight(.medium))
                     Spacer()
-                    Text(Formatters.money(item.total, currency))
+                    Text(Formatters.signedMoney(item.net, currency))
                         .font(.subheadline.weight(.semibold)).monospacedDigit()
+                        .foregroundStyle(item.net > 0 ? Theme.income : .primary)
                 }
                 GeometryReader { geo in
                     ZStack(alignment: .leading) {
                         Capsule().fill(item.category.color.opacity(0.12))
-                        Capsule().fill(item.category.color.gradient)
-                            .frame(width: max(6, geo.size.width * animatedShare))
+                        if share > 0 {
+                            Capsule().fill(item.category.color.gradient)
+                                .frame(width: max(6, geo.size.width * animatedShare))
+                        }
                     }
                 }
                 .frame(height: 6)
                 HStack {
-                    Text("\(item.count) transaction\(item.count == 1 ? "" : "s")")
+                    Text(InOutText.line(item.totals, count: item.count, currency: currency))
                     Spacer()
-                    Text("\(Int((share * 100).rounded()))%")
+                    if share > 0 { Text("\(Int((share * 100).rounded()))%") }
                 }
                 .font(.caption2).foregroundStyle(.secondary)
             }
@@ -568,6 +585,16 @@ private struct CategoryBarRow: View {
         .onChange(of: share) { _, new in
             withAnimation(.snappy) { animatedShare = new }
         }
+    }
+}
+
+/// "3 transactions", or "3 transactions · out 40.000 · in 10.000" when money went both ways.
+enum InOutText {
+    static func line(_ t: FlowTotals, count: Int, currency: String) -> String {
+        let n = "\(count) transaction\(count == 1 ? "" : "s")"
+        guard t.spent > 0 && t.received > 0 else { return n }
+        let f = FloatingPointFormatStyle<Double>.number.precision(.fractionLength(Instalments.decimals(for: currency)))
+        return "\(n) · out \(t.spent.formatted(f)) · in \(t.received.formatted(f))"
     }
 }
 

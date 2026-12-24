@@ -13,6 +13,7 @@ struct ExpensePrefill: Equatable {
     var account: String?
     var rawText: String?
     var photo: Data?
+    var kind: EntryKind?
 }
 
 /// Turns a spoken phrase into an expense, e.g.

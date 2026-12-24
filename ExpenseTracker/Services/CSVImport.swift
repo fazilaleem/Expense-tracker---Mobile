@@ -16,6 +16,8 @@ struct ImportedRow: Equatable {
     var note: String?
     var rawText: String?
     var series: String?
+    var cardRole: CardRole?
+    var cardCycle: Date?
 }
 
 /// Reading transactions from CSV. Header-driven, so column order doesn't matter.
@@ -27,7 +29,7 @@ enum CSVImport {
         "currency": "currency", "cur": "currency", "type": "type", "direction": "type", "category": "category",
         "merchant": "merchant", "payee": "merchant", "description": "merchant", "bank": "bank", "account": "account",
         "card": "account", "source": "source", "note": "note", "notes": "note", "rawtext": "raw", "raw": "raw",
-        "message": "raw", "sms": "raw", "series": "series",
+        "message": "raw", "sms": "raw", "series": "series", "cardrole": "cardrole", "cardcycle": "cardcycle",
     ]
 
     /// RFC 4180: quotes, doubled quotes, commas and line breaks inside quotes, CRLF, BOM.
@@ -90,7 +92,9 @@ enum CSVImport {
                                    currency: cur.count == 3 ? cur : defaultCurrency, kind: kind, categoryRaw: category,
                                    merchant: nonEmpty(o["merchant"]) ?? "Unknown", bank: nonEmpty(o["bank"]),
                                    account: digits.isEmpty ? nil : digits, source: source(o["source"]),
-                                   note: nonEmpty(o["note"]), rawText: nonEmpty(o["raw"]), series: nonEmpty(o["series"])))
+                                   note: nonEmpty(o["note"]), rawText: nonEmpty(o["raw"]), series: nonEmpty(o["series"]),
+                                   cardRole: o["cardrole"].flatMap(CardRole.init(rawValue:)),
+                                   cardCycle: o["cardcycle"].flatMap(parseDate)))
         }
         return (out, errors)
     }
@@ -159,6 +163,7 @@ extension ExpenseStore {
                         kind: e.isTransfer ? .transfer : (e.isIncome ? .income : .expense), categoryRaw: e.categoryRaw,
                         merchant: e.merchant, source: e.source)
         }
+        let matcher = cardMatcher()
         var seriesIDs: [String: UUID] = [:]
         var touchedSeries: Set<UUID> = []
         for r in parsed.rows {
@@ -172,6 +177,10 @@ extension ExpenseStore {
                             note: r.note)
             e.categoryRaw = r.categoryRaw   // keeps custom categories from the other app
             e.isTransfer = r.kind == .transfer
+            e.cardRole = r.cardRole
+            e.cardCycleDate = r.cardCycle
+            // A payment on the card itself is money in; one from another account is money out.
+            if r.cardRole == .payment { e.isIncome = matcher.isCard(bank: r.bank, account: r.account) }
             if let s = r.series {
                 let id = seriesIDs[s] ?? UUID(uuidString: s) ?? UUID()
                 seriesIDs[s] = id
@@ -190,7 +199,11 @@ extension ExpenseStore {
         }
         try? context.save()
         // Imported money moves between your own accounts become transfers, as if recorded here.
-        if summary.added > 0 { fixTransfers() }
+        if summary.added > 0 {
+            fixCardPayments()
+            fixTransfers()
+            CardReminder.refresh()
+        }
         return summary
     }
 }

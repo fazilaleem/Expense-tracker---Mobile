@@ -60,6 +60,10 @@ final class Expense {
     /// 1-based position in the series ("instalment 2/6").
     var seriesIndex: Int = 0
     var seriesCount: Int = 0
+    /// What this is on the credit card, when known (see `CardRole`). nil = worked out from the text.
+    var cardRoleRaw: String?
+    /// A day in the billing cycle this entry was put in by hand. nil = by date.
+    var cardCycleDate: Date?
 
     init(amount: Double,
          currency: String,
@@ -104,6 +108,11 @@ final class Expense {
         set { sourceRaw = newValue.rawValue }
     }
 
+    var cardRole: CardRole? {
+        get { cardRoleRaw.flatMap(CardRole.init(rawValue:)) }
+        set { cardRoleRaw = newValue?.rawValue }
+    }
+
     /// Merchant isn't meaningful when the parser couldn't find one.
     var hasMerchant: Bool {
         let m = merchant.trimmingCharacters(in: .whitespaces).lowercased()
@@ -115,6 +124,8 @@ final class Expense {
         var parts = [date.formatted(date: .omitted, time: .shortened)]
         if let b = bank, !b.isEmpty { parts.append(b) }
         if let i = instalmentLabel { parts.append(i) }
+        if cardRole == .payment { parts.append("card payment") }
+        if cardRole == .converted { parts.append("now in instalments") }
         return parts.joined(separator: " · ")
     }
 
@@ -126,6 +137,13 @@ final class Expense {
 
     /// Amount signed from the point of view of spending (expenses positive).
     var signedSpend: Double { isTransfer ? 0 : (isIncome ? -amount : amount) }
+
+    /// Effect on a budget: expenses add, refunds and other money in take off. Earnings filed under Income
+    /// (salary) don't, otherwise a payday would hide the month's spending.
+    var budgetAmount: Double {
+        if isTransfer || (isIncome && categoryRaw == ExpenseCategory.income.rawValue) { return 0 }
+        return isIncome ? -amount : amount
+    }
 
     /// Counts towards spending totals and budgets.
     var isSpend: Bool { !isIncome && !isTransfer }

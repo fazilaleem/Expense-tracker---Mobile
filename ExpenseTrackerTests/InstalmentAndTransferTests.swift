@@ -25,8 +25,8 @@ final class InstalmentTests: XCTestCase {
         XCTAssertEqual(parts, [333, 333, 334])
     }
 
-    func testMonthsAreCappedAtTwelve() {
-        XCTAssertEqual(Instalments.clampMonths(24), 12)
+    func testMonthsAreCappedAtSixty() {
+        XCTAssertEqual(Instalments.clampMonths(90), 60)
         XCTAssertEqual(Instalments.clampMonths(1), 2)
         XCTAssertEqual(Instalments.clampMonths(6), 6)
     }

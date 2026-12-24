@@ -1,11 +1,19 @@
 import Foundation
 import SwiftData
+import SwiftUI
 
 /// Sample data used only when the app is launched with `-seedDemo YES`
 /// (for screenshots / trying the UI). Never runs in normal use.
 @MainActor
 enum DemoData {
     static var isEnabled: Bool { UserDefaults.standard.bool(forKey: "seedDemo") }
+
+    /// Screenshot helper: `-demoScrollTo <id>`.
+    static func scroll(_ proxy: ScrollViewProxy) async {
+        guard isEnabled, let target = UserDefaults.standard.string(forKey: "demoScrollTo") else { return }
+        try? await Task.sleep(for: .seconds(1.2))
+        withAnimation { proxy.scrollTo(target, anchor: .top) }
+    }
 
     static func seedIfNeeded() {
         guard isEnabled else { return }
@@ -46,6 +54,19 @@ enum DemoData {
                                date: cal.date(byAdding: .day, value: -daysAgo, to: now)!, source: .sms,
                                isIncome: refund, account: "0000", bank: CardDefaults.label))
         }
+        // A part payment of the closed cycle, and a purchase being paid in instalments with charges.
+        let cycle = AppSettings.cardCycle
+        let open = cycle.interval(containing: now)
+        let paid = Expense(amount: 25, currency: cur, merchant: "Unknown", category: .transfer,
+                           date: now, source: .manual, isIncome: true, bank: CardDefaults.label)
+        paid.isTransfer = true
+        paid.cardRole = .payment
+        paid.cardCycleDate = cycle.anchor(cycle.previous(open).start)
+        ctx.insert(paid)
+        ExpenseStore.saveCardPlan(Expense(amount: 120, currency: cur, merchant: "Extra", category: .shopping,
+                                          date: cal.date(byAdding: .day, value: -33, to: now)!, source: .sms,
+                                          account: "0000", bank: CardDefaults.label),
+                                  months: 6, each: 21, firstCycle: open.start, isNew: true)
         // A couple from last month so the month switcher has history.
         for (j, s) in samples.prefix(6).enumerated() {
             let date = cal.date(byAdding: .day, value: -(today + 3 + j * 4), to: now)!

@@ -163,6 +163,8 @@ final class NotificationDelegate: NSObject, UNUserNotificationCenterDelegate {
                 AppRouter.shared.openExpenseID = id
             case ("budgets", _):
                 AppRouter.shared.selectedTab = 3
+            case ("card", _):
+                AppRouter.shared.selectedTab = 4
             default:
                 break
             }
