@@ -155,6 +155,10 @@ struct DashboardView: View {
             .themedBackground()
             .navigationTitle("Overview")
             .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    NavigationLink { SettingsView() } label: { Image(systemName: "gearshape.fill") }
+                        .accessibilityLabel("Settings")
+                }
                 ToolbarItem(placement: .topBarTrailing) {
                     AddMenu(showingAdd: $showingAdd, showingPaste: $showingPaste)
                 }
@@ -401,7 +405,17 @@ struct DashboardView: View {
 
             VStack(spacing: 14) {
                 ForEach(byCategory) { item in
-                    CategoryBarRow(item: item, share: item.total / max(total, 0.01), currency: currency)
+                    NavigationLink {
+                        FilteredExpensesView(title: item.category.rawValue,
+                                             subtitle: month.formatted(.dateTime.month(.wide).year()),
+                                             expenses: monthExpenses.filter {
+                                                 $0.currency == currency && $0.categoryRaw == item.category.rawValue
+                                             })
+                    } label: {
+                        CategoryBarRow(item: item, share: item.total / max(total, 0.01), currency: currency)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
                 }
             }
         }

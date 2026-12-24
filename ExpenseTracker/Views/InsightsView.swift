@@ -94,7 +94,7 @@ struct InsightsView: View {
     }
 
     private var categoriesInUse: [CategoryStyle] {
-        Dictionary(grouping: all.filter { $0.isSpend }, by: \.categoryRaw)
+        Dictionary(grouping: all, by: \.categoryRaw)
             .sorted { $0.value.count > $1.value.count }
             .map { CategoryStyle.of($0.key) }
     }
@@ -111,10 +111,8 @@ struct InsightsView: View {
                     controls.appearAnimation()
                     summaryCard.appearAnimation(delay: 0.05)
                     trendCard.appearAnimation(delay: 0.1)
-                    if !spending.isEmpty {
-                        breakdownCard.appearAnimation(delay: 0.15)
-                        largestCard.appearAnimation(delay: 0.2)
-                    }
+                    if !current.isEmpty { breakdownCard.appearAnimation(delay: 0.15) }
+                    if !spending.isEmpty { largestCard.appearAnimation(delay: 0.2) }
                     monthsCard.appearAnimation(delay: 0.25)
                 }
                 .padding(16)
@@ -451,20 +449,21 @@ struct InsightsView: View {
         let title: String
         let symbol: String
         let color: Color
-        let total: Double
+        let totals: FlowTotals
+        /// Every transaction in the group: expenses, income and transfers.
         let items: [Expense]
     }
 
     private var slices: [Slice] {
         let groups: [String: [Expense]]
         switch breakdown {
-        case .category: groups = Dictionary(grouping: spending) { $0.categoryRaw }
-        case .merchant: groups = Dictionary(grouping: spending) { $0.hasMerchant ? $0.merchant : "Unknown" }
-        case .bank: groups = Dictionary(grouping: spending) { ($0.bank?.isEmpty == false ? $0.bank! : "Not set") }
-        case .weekday: groups = Dictionary(grouping: spending) { $0.date.formatted(.dateTime.weekday(.wide)) }
+        case .category: groups = Dictionary(grouping: current) { $0.categoryRaw }
+        case .merchant: groups = Dictionary(grouping: current) { $0.hasMerchant ? $0.merchant : "Unknown" }
+        case .bank: groups = Dictionary(grouping: current) { ($0.bank?.isEmpty == false ? $0.bank! : "Not set") }
+        case .weekday: groups = Dictionary(grouping: current) { $0.date.formatted(.dateTime.weekday(.wide)) }
         }
         return groups.map { key, list in
-            let total = list.reduce(0) { $0 + $1.amount }
+            let totals = FlowTotals(list)
             switch breakdown {
             case .category:
                 let c = CategoryStyle.of(key)
@@ -480,7 +479,12 @@ struct InsightsView: View {
                 return Slice(id: key, title: key, symbol: "calendar", color: blue, total: total, items: list)
             }
         }
-        .sorted { $0.total > $1.total }
+        .sorted { ($0.totals.spent, $0.totals.received, $1.title) > ($1.totals.spent, $1.totals.received, $0.title) }
+    }
+
+    /// The 10 busiest merchants, counting money in as well as out.
+    private var topMerchants: [Slice] {
+        Array(slices.sorted { $0.totals.spent + $0.totals.received > $1.totals.spent + $1.totals.received }.prefix(10))
     }
 
     private var breakdownCard: some View {
@@ -491,15 +495,15 @@ struct InsightsView: View {
             }
             .pickerStyle(.segmented)
 
-            if breakdown == .category { donut }
+            if breakdown == .category && spent > 0 { donut }
 
-            let list = breakdown == .merchant ? Array(slices.prefix(10)) : slices
+            let list = breakdown == .merchant ? topMerchants : slices
             VStack(spacing: 2) {
                 ForEach(list) { slice in
                     NavigationLink {
                         FilteredExpensesView(title: slice.title, subtitle: periodTitle, expenses: slice.items)
                     } label: {
-                        SliceRow(slice: slice, share: slice.total / max(spent, 0.01), currency: currency)
+                        SliceRow(slice: slice, share: slice.totals.spent / max(spent, 0.01), currency: currency)
                     }
                     .buttonStyle(.plain)
                 }
@@ -509,8 +513,8 @@ struct InsightsView: View {
     }
 
     private var donut: some View {
-        Chart(slices) { s in
-            SectorMark(angle: .value("Spent", s.total), innerRadius: .ratio(0.64), angularInset: 2)
+        Chart(slices.filter { $0.totals.spent > 0 }) { s in
+            SectorMark(angle: .value("Spent", s.totals.spent), innerRadius: .ratio(0.64), angularInset: 2)
                 .foregroundStyle(s.color)
                 .cornerRadius(4)
         }
@@ -607,6 +611,16 @@ private struct SliceRow: View {
     let slice: InsightsView.Slice
     let share: Double
     let currency: String
+
+    /// Money out; for groups with only income, money in; for transfers, a neutral mark.
+    private var amount: Text {
+        if slice.totals.spent > 0 { return Text(Formatters.money(slice.totals.spent, currency)) }
+        if slice.totals.received > 0 {
+            return Text("+" + Formatters.money(slice.totals.received, currency)).foregroundColor(Theme.income)
+        }
+        return Text("⇄ not counted").foregroundColor(.secondary)
+    }
+
     var body: some View {
         HStack(spacing: 12) {
             IconTile(symbol: slice.symbol, color: slice.color, size: 36)
@@ -614,17 +628,22 @@ private struct SliceRow: View {
                 HStack {
                     Text(slice.title).font(.subheadline.weight(.medium)).lineLimit(1)
                     Spacer()
-                    Text(Formatters.money(slice.total, currency)).font(.subheadline.weight(.semibold)).monospacedDigit()
+                    amount.font(.subheadline.weight(.semibold)).monospacedDigit()
                 }
                 GeometryReader { geo in
                     ZStack(alignment: .leading) {
                         Capsule().fill(slice.color.opacity(0.15))
-                        Capsule().fill(slice.color.gradient).frame(width: max(5, geo.size.width * share))
+                        if share > 0 {
+                            Capsule().fill(slice.color.gradient).frame(width: max(5, geo.size.width * share))
+                        }
                     }
                 }
                 .frame(height: 6)
                 HStack {
                     Text("\(slice.items.count) transaction\(slice.items.count == 1 ? "" : "s")")
+                    if slice.totals.spent > 0 && slice.totals.received > 0 {
+                        Text("+\(Formatters.money(slice.totals.received, currency)) in").foregroundStyle(Theme.income)
+                    }
                     Spacer()
                     Text("\(Int((share * 100).rounded()))%")
                 }
@@ -646,22 +665,33 @@ struct FilteredExpensesView: View {
     var body: some View {
         let sorted = expenses.sorted { $0.date > $1.date }
         let currency = sorted.first?.currency ?? AppSettings.defaultCurrency
-        let total = sorted.filter { $0.isSpend }.reduce(0) { $0 + $1.amount }
+        let totals = FlowTotals(sorted)
         List {
             Section {
                 HStack {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(subtitle).font(.caption).foregroundStyle(.secondary)
-                        Text(Formatters.money(total, currency)).font(.title2.weight(.bold))
+                        // Mixed groups show the net; one-way groups show the plain total.
+                        Text(totals.received > 0
+                             ? (totals.net >= 0 ? "+" : "−") + Formatters.money(abs(totals.net), currency)
+                             : Formatters.money(totals.spent, currency))
+                            .font(.title2.weight(.bold))
+                            .foregroundStyle(totals.net > 0 ? Theme.income : .primary)
                     }
                     Spacer()
-                    Pill(text: "\(sorted.count) items", color: .secondary)
+                    Pill(text: "\(sorted.count) item\(sorted.count == 1 ? "" : "s")", color: .secondary)
+                }
+                if totals.received > 0 {
+                    LabeledContent("Money in") {
+                        Text("+" + Formatters.money(totals.received, currency)).foregroundStyle(Theme.income)
+                    }
+                    LabeledContent("Money out", value: "−" + Formatters.money(totals.spent, currency))
                 }
             }
             .listRowBackground(Theme.card)
             Section {
                 ForEach(sorted) { e in
-                    NavigationLink { ExpenseEditView(expense: e) } label: { ExpenseRow(expense: e) }
+                    NavigationLink { ExpenseEditView(expense: e) } label: { DatedExpenseRow(expense: e) }
                 }
             }
             .listRowBackground(Theme.card)

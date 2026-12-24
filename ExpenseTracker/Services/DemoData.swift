@@ -40,6 +40,12 @@ enum DemoData {
         }
         ctx.insert(Expense(amount: 1500, currency: cur, merchant: "Salary", category: .income,
                            date: cal.startOfMonth(for: now), source: .sms, isIncome: true))
+        // Credit card purchases in the open cycle and the one before, plus a refund.
+        for (daysAgo, amount, refund) in [(0, 12.4, false), (2, 6.75, false), (32, 48.2, false), (36, 21.0, false), (0, 3.5, true)] {
+            ctx.insert(Expense(amount: amount, currency: cur, merchant: "Sharaf DG", category: .shopping,
+                               date: cal.date(byAdding: .day, value: -daysAgo, to: now)!, source: .sms,
+                               isIncome: refund, account: "0000", bank: CardDefaults.label))
+        }
         // A couple from last month so the month switcher has history.
         for (j, s) in samples.prefix(6).enumerated() {
             let date = cal.date(byAdding: .day, value: -(today + 3 + j * 4), to: now)!

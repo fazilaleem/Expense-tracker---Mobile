@@ -41,15 +41,15 @@ struct ContentView: View {
             TransactionsView()
                 .tabItem { Label("Transactions", systemImage: "list.bullet.rectangle") }
                 .tag(1)
+            CardView()
+                .tabItem { Label("Card", systemImage: "creditcard.fill") }
+                .tag(4)
             InsightsView()
                 .tabItem { Label("Insights", systemImage: "chart.bar.xaxis") }
                 .tag(2)
             BudgetsView()
                 .tabItem { Label("Budgets", systemImage: "target") }
                 .tag(3)
-            SettingsView()
-                .tabItem { Label("Settings", systemImage: "gearshape.fill") }
-                .tag(4)
         }
         .tint(Theme.emerald)
         .fontDesign(.rounded)

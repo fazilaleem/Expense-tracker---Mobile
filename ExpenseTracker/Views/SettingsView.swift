@@ -24,7 +24,8 @@ struct SettingsView: View {
     @State private var learnedCount = Categorizer.learnedRules().count
 
     var body: some View {
-        NavigationStack {
+        // Pushed from Overview, which provides the navigation stack.
+        Group {
             Form {
                 Section {
                     HStack(spacing: 14) {

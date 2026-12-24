@@ -10,6 +10,17 @@ enum SettingsKey {
     static let hasOnboarded = "hasOnboarded"
     static let budgetAlerts = "budgetAlerts"
     static let appLock = "appLock"
+    static let cardLabel = "cardLabel"
+    static let cardLast4 = "cardLast4"
+    static let cardStartDay = "cardStartDay"
+    static let cardDueDay = "cardDueDay"
+}
+
+/// The owner's credit card: cycle 15th–14th, payment due on the 4th of the next month.
+enum CardDefaults {
+    static let label = "KFH CC"
+    static let startDay = 15
+    static let dueDay = 4
 }
 
 enum AppSettings {
