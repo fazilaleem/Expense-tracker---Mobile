@@ -16,8 +16,8 @@ concurrency:
 
 jobs:
   build:
-    runs-on: macos-15
-    timeout-minutes: 40
+    runs-on: macos-15-intel   # arm64 runners (macos-15) were out of capacity
+    timeout-minutes: 75
     defaults:
       run:
         # pipefail: a failing xcodebuild must fail the step even when piped through xcbeautify.
